@@ -1041,9 +1041,16 @@ func (m *MD) handle(channel uint8, flags uint8, payload []byte) error {
 		return nil
 
 	case MsgAudioFocusResponse:
-		// protobuf AudioFocusState: typically field 1 = state (1=STATE_GAIN).
-		m.log.Printf("audio focus response body=%x", body)
-		granted := len(body) >= 2 && body[0] == 0x08 && body[1] != 0
+		// protobuf AudioFocusState: field 1 = state (1=GAIN, 3=LOSS, 4=LOSS_TRANSIENT).
+		// "non-zero" used to count LOSS as a grant, so the phone kept sending PCM
+		// into a stream the unit had taken back (measured on a VW MIB3:
+		// body=08031001, 18s into a session).
+		state := -1
+		if len(body) >= 2 && body[0] == 0x08 {
+			state = int(body[1])
+		}
+		granted := AudioFocusGrantedState(state)
+		m.log.Printf("audio focus response body=%x state=%d granted=%v", body, state, granted)
 		m.capturef("AUDIO_FOCUS", "granted=%v body=%x", granted, body)
 		if granted {
 			m.audioFocusGrant.Store(true)

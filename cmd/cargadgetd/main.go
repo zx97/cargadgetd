@@ -584,6 +584,7 @@ func runSession(md *session.MD, autoAV, usbPace bool, onReady func()) {
 
 		var pcmMu sync.Mutex
 		var audioTS uint64
+		var audioBase time.Time
 		audioTSInit := false
 		var audioOpened atomic.Bool
 		var audioOpenMu sync.Mutex
@@ -591,7 +592,15 @@ func runSession(md *session.MD, autoAV, usbPace bool, onReady func()) {
 		mixBuf := make([]int16, chunkSamples*pcmChannels)
 		usbDump := newPCMDumper("usb")
 		defer usbDump.close()
-		sendMix := func(chunks int, baseTS uint64) {
+		// The sink has to stay ahead of real time. Sending exactly one 33ms chunk
+		// per 30fps frame leaves no margin, and every scheduling hiccup starves
+		// it: measured on a VW MIB3, five underflows in twenty seconds, after
+		// which the unit took audio focus back and its volume knob stayed on the
+		// guidance stream.
+		const audioLeadChunks = 3 // ~100ms of slack
+		const audioBurstMax = 4
+		audioSent := 0
+		sendMix := func(_ int, baseTS uint64) {
 			if !wantAudio || !audioOpened.Load() || !md.AudioFocusGranted() {
 				return
 			}
@@ -600,9 +609,19 @@ func runSession(md *session.MD, autoAV, usbPace bool, onReady func()) {
 			if !audioTSInit {
 				audioTS = baseTS
 				audioTSInit = true
+				audioSent = 0
+				audioBase = time.Now()
 				log.Printf("audio clock sync: audioTS=%d (video ts)", audioTS)
 			}
-			for i := 0; i < chunks; i++ {
+			lead := audioLeadChunks
+			if cfg.Get().Audio.ForcePrime {
+				lead = 2 * audioLeadChunks
+			}
+			need := session.AudioTopUp(time.Since(audioBase), audioTick, lead, audioSent, audioBurstMax)
+			if need == 0 {
+				return
+			}
+			for i := 0; i < need; i++ {
 				if usbPace && md.AudioInFlight() >= int(session.MaxUSBAudioInFlight) {
 					return
 				}
@@ -616,6 +635,7 @@ func runSession(md *session.MD, autoAV, usbPace bool, onReady func()) {
 					log.Printf("send pcm: %v", err)
 					return
 				}
+				audioSent++
 			}
 		}
 		ensureAudio := func() {
