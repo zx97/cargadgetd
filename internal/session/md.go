@@ -1056,13 +1056,26 @@ func (m *MD) handle(channel uint8, flags uint8, payload []byte) error {
 		return nil
 
 	case MsgNavigationFocusRequest:
-		// Some OEM HUs send this toward the MD. Unhandled is fatal — ACK projected.
-		m.log.Printf("nav focus request body=%x", body)
-		m.capturef("NAV_FOCUS_REQ", "body=%x", body)
-		return m.sendEnc(0, 0, MsgNavigationFocusResponse, []byte{0x08, 0x01})
+		// Some OEM HUs send this toward the MD. Answering nothing is fatal, but
+		// answering PROJECTED (what this did) is a lie: it tells the unit that
+		// navigation is running in the projection, and the unit then points its
+		// volume knob at the guidance stream for the whole session. Measured on
+		// a VW MIB3: as soon as the session was up, with no app doing guidance,
+		// the music volume could not be changed at all.
+		//
+		// Echo the type that was asked for. An empty request keeps the old
+		// PROJECTED answer, because that is the shape the lab unit has been
+		// validated with; the log line says which case happened.
+		typ, present := navFocusType(body)
+		if !present {
+			typ = navFocusProjected
+		}
+		m.log.Printf("nav focus request body=%x type=%s → answering %s", body, navFocusName(typ), navFocusName(typ))
+		m.capturef("NAV_FOCUS_REQ", "type=%s body=%x", navFocusName(typ), body)
+		return m.sendEnc(0, 0, MsgNavigationFocusResponse, []byte{0x08, byte(typ)})
 
 	case MsgNavigationFocusResponse:
-		m.log.Printf("nav focus response body=%x", body)
+		m.log.Printf("nav focus response body=%x type=%s", body, navFocusNameOfBody(body))
 		m.capturef("NAV_FOCUS_RESP", "body=%x", body)
 		return nil
 
