@@ -408,6 +408,25 @@ If a unit still ties its knob to navigation, `audio.type: system` (open the
 stereo sink instead of the mono media one) and `audio.enabled: false` (no AA
 audio channel at all) isolate the cause in one run each.
 
+### Testing the audio path without a music app
+
+`tools/app-soundtest` (source, build command and use are in its README) is a tone
+generator that installs as a shell app. It exists because the three audio
+failures - wrong channel, wrong focus type, unit binding its volume knob to an
+idle stream - are indistinguishable by ear from the driver's seat.
+
+Start the tone from the app; the log must show the focus being taken, and then
+released about two seconds after the tone stops:
+
+```
+audio focus request type=gain (1)
+audio focus response body=08011000 state=1 granted=true
+audio: 2s idle — focus released, the car keeps its own volume
+```
+
+While the tone plays, the unit's volume control should act on the AA stream; as
+soon as it stops, it must go back to the unit's own source.
+
 ### Only plausible units are dialled
 
 A paired headset is audio/video, exactly like a car kit, so the class rule alone
