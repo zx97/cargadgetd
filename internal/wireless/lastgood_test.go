@@ -68,3 +68,24 @@ func TestLastGoodCannotPromoteAComputer(t *testing.T) {
 	}
 	forgetLastGood()
 }
+
+// A device that answers the AA profile but is not a car kit (a laptop running a
+// head-unit emulator did, on the bench) must never become "the last good unit".
+func TestOnlyAHeadUnitIsRemembered(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	forgetLastGood()
+
+	pc := &Device{Address: "C8:94:02:16:28:74", Name: "laptop", Class: classLaptop}
+	car := &Device{Address: "41:00:00:00:9E:F0", Name: "head-unit-A", Class: classMelia}
+
+	// This mirrors the call site: the guard is the class.
+	for _, d := range []*Device{pc, car} {
+		if d.LooksLikeHeadUnit() {
+			NoteGood(d.Address)
+		}
+	}
+	if got := LastGood(); got != car.Address {
+		t.Fatalf("last good = %q, want only the car kit (%q)", got, car.Address)
+	}
+	forgetLastGood()
+}

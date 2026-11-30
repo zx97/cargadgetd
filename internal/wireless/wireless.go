@@ -383,7 +383,13 @@ func dialCandidate(ctx context.Context, cand *Device, opt Options, st *Status, g
 	// Learned, not configured: the next cycle starts with the unit that just
 	// answered, which is what keeps the common case fast (the bench spent 41.6s
 	// per connection, 11.7 of them paging a unit that was switched off).
-	NoteGood(cand.Address)
+	//
+	// Only a car kit is remembered. A laptop running a head-unit emulator
+	// answered this very RFCOMM profile on the bench and became "the last good
+	// unit", which would have outranked the real car on a tie.
+	if cand.LooksLikeHeadUnit() {
+		NoteGood(cand.Address)
+	}
 	st.Setf("RFCOMM", true, "channel %d", channel)
 	st.Phase("wpp")
 	if fc, ok := rc.(*fileConn); ok {
