@@ -2080,6 +2080,34 @@ func (m *MD) AllowVideo() {
 // VideoStreaming reports whether the HU currently wants video (after focus/Start).
 func (m *MD) VideoStreaming() bool { return m.videoStreaming.Load() }
 
+// SendAudioFocusRequest asks the head unit for an audio focus state. The type
+// decides what its volume knob controls for as long as the grant lasts, so a
+// guidance announcement must use its own type and hand the focus back.
+func (m *MD) SendAudioFocusRequest(typ int) error {
+	m.log.Printf("audio focus request type=%d", typ)
+	return m.sendEnc(0, 0, MsgAudioFocusRequest, []byte{0x08, byte(typ)})
+}
+
+// RequestGuidanceFocus takes a transient guidance focus for one announcement.
+// RestoreMediaFocus must follow it, otherwise the unit keeps its volume knob on
+// the navigation stream for the rest of the session - the exact symptom a VW
+// MIB3 showed when the phone asked for the generic GAIN instead of a specific
+// type.
+//
+// Nothing calls these yet: the shell has no guidance source (Pure Maps runs on
+// the phone, and Link mirrors its screen, not the AA audio path). They exist so
+// the sequence is ready and tested:
+//
+//	RequestGuidanceFocus() -> play the announcement -> RestoreMediaFocus()
+func (m *MD) RequestGuidanceFocus() error {
+	return m.SendAudioFocusRequest(AudioFocusReqGainTransientGuidance)
+}
+
+// RestoreMediaFocus gives the unit's volume control back to the music stream.
+func (m *MD) RestoreMediaFocus() error {
+	return m.SendAudioFocusRequest(AudioFocusReqGainMediaOnly)
+}
+
 // AudioFocusGranted is true after a non-zero AudioFocusResponse.
 func (m *MD) AudioFocusGranted() bool { return m.audioFocusGrant.Load() }
 

@@ -32,6 +32,9 @@ type Peer struct {
 	byeByeResp atomic.Int32
 	// phonePings counts the PingRequests the phone sent (see MD.EnablePings).
 	phonePings atomic.Int32
+	// focusReq/focusReqN record the audio focus types the phone asked for.
+	focusReq  atomic.Int32
+	focusReqN atomic.Int32
 
 	mu    sync.Mutex
 	sendQ chan peerOut
@@ -65,6 +68,12 @@ func (p *Peer) BluetoothPairing() (requests int, address string, methods []uint3
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.btRequests, p.btAddress, append([]uint32(nil), p.btMethods...)
+}
+
+// FocusRequest stores the last audio focus type the phone asked for, and
+// FocusRequests how many requests it made.
+func (p *Peer) FocusRequest() (typ, n int32) {
+	return p.focusReq.Load(), p.focusReqN.Load()
 }
 
 // PhonePings returns how many PingRequest messages the phone sent.
@@ -281,6 +290,10 @@ func (p *Peer) Run() error {
 
 		case session.MsgAudioFocusRequest:
 			p.log.Printf("hu: audio focus request body=%x", body)
+			if len(body) >= 2 && body[0] == 0x08 {
+				p.focusReq.Store(int32(body[1]))
+				p.focusReqN.Add(1)
+			}
 			resp := frame.PutU16(nil, session.MsgAudioFocusResponse)
 			resp = append(resp, 0x08, 0x01) // STATE_GAIN
 			if err := p.enqueue(0, frame.FlagBulk|frame.FlagEncrypted, resp); err != nil {
