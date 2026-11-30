@@ -211,7 +211,7 @@ func bannerFor(lang string, s Snapshot) (string, string) {
 			return T(lang, "Car not paired"), "wait"
 		}
 		return T(lang, "Error"), "ko"
-	case s.Running && s.Phase == "session":
+	case s.SessionUp:
 		return T(lang, "Android Auto connected"), "ok"
 	case s.Running:
 		return T(lang, "Connecting…"), "wait"

@@ -181,18 +181,22 @@ func orderCandidates(ds []*Device) {
 		if hi, hj := ds[i].LooksLikeHeadUnit(), ds[j].LooksLikeHeadUnit(); hi != hj {
 			return hi
 		}
-		// The unit that carried the last session goes first, before the
-		// "recently silent" flag: an expired mark would otherwise send the next
-		// cycle back to the unit in the car park (11.7s of page timeout on the
-		// bench) while the unit in front waits.
+		// The unit whose Bluetooth link is up is the one in front of you: a
+		// paired car that is switched on keeps the ACL link to the phone, while
+		// the one in the car park or in the basement cannot. This is the rule the
+		// project wants instead of any pin: nothing is configured, the device
+		// that is actually there wins.
+		if ds[i].Connected != ds[j].Connected {
+			return ds[i].Connected
+		}
+		// Then the unit that carried the last session, before the "recently
+		// silent" flag: an expired mark would otherwise send the next cycle back
+		// to a unit that is not connected any more.
 		if gi, gj := ds[i].Address == good, ds[j].Address == good; gi != gj {
 			return gi
 		}
 		if absent[ds[i].Address] != absent[ds[j].Address] {
 			return !absent[ds[i].Address]
-		}
-		if ds[i].Connected != ds[j].Connected {
-			return ds[i].Connected
 		}
 		ai := hasUUID(ds[i].UUIDs, aaUUIDText)
 		aj := hasUUID(ds[j].UUIDs, aaUUIDText)

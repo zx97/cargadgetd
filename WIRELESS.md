@@ -280,33 +280,36 @@ switched off does not stop the daemon from finding one that is on. A device is
 only reported as present once its ACL link comes up; "candidate" in the log
 means "read from the BlueZ cache", not "in range".
 
-With several units paired, name the one to dial in the configuration:
+Nothing is pinned, ever: the unit is discovered on every attempt. A pin is a
+trap - it survives the situation it was written for. A `~/.cache/cargadgetd-headunit`
+file left over from the lab bench pinned the lab unit's address, so the daemon
+kept dialling a unit that was switched off in a basement while the van in front
+of the phone was never tried. That file is gone and the launcher no longer reads
+one.
 
-```yaml
-daemon:
-  peer: "AA:BB:CC:DD:EE:FF"   # exact address
-  # peer: "CAR BT"            # or a name (substring)
-  # peer: auto                # discovery (the default)
-```
+The order is:
 
-An address is exact: nothing is ranked, so a paired PC or another phone can
-never take the cycle. A name is a substring match, which is how a unit whose
-address changes at every boot is still named. `-wireless-addr` overrides both
-for a bench run.
+1. **audio/video class first** - only a car kit has it. A PC is major 0x01 and a
+   phone 0x02, and both answer the AA RFCOMM probe: one of them took candidate 1
+   while the real unit waited;
+2. **the unit whose Bluetooth link is up** - a paired car that is switched on
+   keeps its ACL link to the phone, while the one in the car park or in the
+   basement cannot. This is the rule that matters in practice: the device that is
+   actually there wins;
+3. **the unit that carried the last session** (learned in
+   `~/.cache/cargadgetd-last-peer`, never configured);
+4. then the absence flag, the Android Auto UUID, and the address.
 
-With `auto` (the default) the daemon orders the bonded devices itself:
-audio/video class first (only a car kit has it), then the one whose link is up,
-then the one advertising the Android Auto UUID, and a unit that just failed to
-page is demoted for two minutes.
+`daemon.peer` and `-wireless-addr` still exist as a bench override, and they are
+the only way to pin anything. Do not use them in a car: with an address pinned,
+a deleted pairing shows up as "the car is off" and nothing else is ever tried.
 
 Every attempt says which device it dials and why:
 
 ```
-wireless: peer from daemon.peer address name="" addr="AA:BB:CC:DD:EE:FF" channel=7 iface=wlan0
+wireless: peer from no selector (discovery) name="" addr="" channel=0 iface=wlan0
+bluetooth: candidate 1/5 MULTIVAN addr=10:32:2C:50:5D:5E class=0x740420 connected=true
 ```
-
-An earlier release documented a `~/.cache/cargadgetd-headunit` pin file here.
-It was never implemented; `daemon.peer` replaces it.
 
 ### A deleted log is recreated
 

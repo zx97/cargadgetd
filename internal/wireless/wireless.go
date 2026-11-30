@@ -786,7 +786,10 @@ waitLoop:
 	// The unit stayed mute on many bench runs while this said "connected", and the
 	// page then told the user he could drive.
 	st.Set("Android Auto session", false, "TCP connected, the car has not started the session yet")
-	st.Phase("session")
+	// TCP, not the session: the phase only becomes "session" when the head unit
+	// sends its SDR (see the callback in cmd/cargadgetd), which is also the
+	// moment the page may say "connected".
+	st.Phase("tcp")
 	opt.logf("tcp: connected to %s in %s", endpoint, sinceText(t))
 	st.Step("TCP connected to %s", endpoint)
 	return conn, nil

@@ -303,7 +303,11 @@ func main() {
 			// "Session Android Auto" only turns green when the head unit has
 			// really started it (SDR received), not when TCP merely connected.
 			serve(conn, "wireless", false, func() {
+				// The first moment "connected" is true: the unit answered the
+				// service discovery. TCP alone is not a session.
 				st.Set("Android Auto session", true, "open (SDR received)")
+				st.Phase("session")
+				st.SessionUp(true)
 			})
 		})
 		go ctl.Run(context.Background())

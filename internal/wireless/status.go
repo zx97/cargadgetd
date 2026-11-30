@@ -28,13 +28,20 @@ type Check struct {
 
 // Snapshot is a consistent copy of the status for the web page.
 type Snapshot struct {
-	Phase    string
-	Running  bool
-	Started  time.Time
-	Checks   []Check
-	Error    string
-	WPP      []string
-	WiFiWant string
+	Phase string
+	// Running is true while a connection attempt is in progress: dialling,
+	// WPP, Wi-Fi, TCP. It is NOT "connected".
+	Running bool
+	// SessionUp is true only once the head unit has sent its SDR, which is the
+	// first moment "Android Auto connected" is true. The page used to say that
+	// from Running, so it claimed a session at every attempt - most visibly
+	// right after the car was switched on.
+	SessionUp bool
+	Started   time.Time
+	Checks    []Check
+	Error     string
+	WPP       []string
+	WiFiWant  string
 	// Steps is a human-readable feed of what the daemon discovered and did,
 	// with absolute times, newest last. Localize formats it in the page
 	// language from stepEntries.
@@ -80,6 +87,7 @@ type Status struct {
 	mu          sync.Mutex
 	phase       string
 	running     bool
+	sessionUp   bool
 	started     time.Time
 	checks      map[string]*Check
 	order       []string
@@ -127,6 +135,7 @@ func (s *Status) Reset() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.phase = ""
+	s.sessionUp = false
 	s.started = time.Now()
 	s.checks = make(map[string]*Check)
 	s.order = nil
@@ -202,6 +211,17 @@ func (s *Status) Phase(p string) {
 	}
 	s.mu.Lock()
 	s.phase = p
+	s.mu.Unlock()
+}
+
+// SessionUp marks the projection as really open (the head unit sent its SDR).
+// It is the only signal the page may use to claim "Android Auto connected".
+func (s *Status) SessionUp(v bool) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.sessionUp = v
 	s.mu.Unlock()
 }
 
@@ -308,6 +328,7 @@ func (s *Status) Snapshot() Snapshot {
 	snap := Snapshot{
 		Phase:         s.phase,
 		Running:       s.running,
+		SessionUp:     s.sessionUp,
 		Started:       s.started,
 		Error:         s.err,
 		WiFiWant:      s.wifiWant,

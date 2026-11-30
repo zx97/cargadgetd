@@ -168,6 +168,8 @@ func (c *Controller) finish() {
 		cancel()
 	}
 	c.Status.Running(false)
+	// The projection is over: the page must stop claiming it is connected.
+	c.Status.SessionUp(false)
 	c.Status.Set("Android Auto session", false, "ended")
 }
 

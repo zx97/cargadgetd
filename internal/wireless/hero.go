@@ -51,7 +51,7 @@ func (r rawLive) carName() (name string, connected bool) {
 
 // heroFor decides what the driver must read first. Order matters: with the
 // adapter off, nothing else on the page is true.
-func heroFor(lang string, phase string, running bool, r rawLive, next string) Hero {
+func heroFor(lang string, phase string, running, sessionUp bool, r rawLive, next string) Hero {
 	switch {
 	case r.bt.Err != "":
 		return Hero{"ko", T(lang, "Bluetooth unavailable"), T(lang, "BlueZ is not answering; reboot the phone if it persists.")}
@@ -59,8 +59,10 @@ func heroFor(lang string, phase string, running bool, r rawLive, next string) He
 		return Hero{"ko", T(lang, "No Bluetooth adapter"), T(lang, "The phone reports no Bluetooth controller.")}
 	case !r.bt.Powered:
 		return Hero{"ko", T(lang, "Bluetooth is off"), T(lang, "Turn Bluetooth on in the phone settings, then touch “Restart”.")}
-	case running || phase == "session":
+	case sessionUp:
 		return Hero{"ok", T(lang, "Android Auto connected"), T(lang, "Use the car's screen. Internet stays on the phone's data.")}
+	case running:
+		return Hero{"wait", T(lang, "Connecting…"), T(lang, "The phone is talking to the car; nothing to do.")}
 	}
 	if name, connected := r.carName(); connected {
 		return Hero{"wait", TF(lang, "%s is paired and connected", name), next}
@@ -71,7 +73,7 @@ func heroFor(lang string, phase string, running bool, r rawLive, next string) He
 }
 
 // chipsFor renders the three live facts the driver can act on.
-func chipsFor(lang string, phase string, running bool, r rawLive) []Chip {
+func chipsFor(lang string, phase string, running, sessionUp bool, r rawLive) []Chip {
 	// Bluetooth
 	bt := Chip{Kind: "ko", Text: T(lang, "Bluetooth: off"), Action: "/bt-debug"}
 	switch {
@@ -93,8 +95,10 @@ func chipsFor(lang string, phase string, running bool, r rawLive) []Chip {
 	}
 	// Session
 	sess := Chip{Kind: "wait", Text: T(lang, "Session: idle")}
-	if running || phase == "session" {
+	if sessionUp {
 		sess = Chip{Kind: "ok", Text: T(lang, "Session: active")}
+	} else if running {
+		sess = Chip{Kind: "wait", Text: T(lang, "Connecting…")}
 	}
 	return []Chip{bt, wifi, sess}
 }
@@ -102,9 +106,9 @@ func chipsFor(lang string, phase string, running bool, r rawLive) []Chip {
 // heroChips fills the page's first screen. Called from Localize so both the
 // server-rendered page and the polled JSON carry the same, translated answer.
 func (s *Snapshot) heroChips(lang string) {
-	h := heroFor(lang, s.Phase, s.Running, s.live, s.Next)
+	h := heroFor(lang, s.Phase, s.Running, s.SessionUp, s.live, s.Next)
 	s.Hero = h
-	s.Chips = chipsFor(lang, s.Phase, s.Running, s.live)
+	s.Chips = chipsFor(lang, s.Phase, s.Running, s.SessionUp, s.live)
 }
 
 var _ = fmt.Sprintf

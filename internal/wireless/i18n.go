@@ -12,6 +12,7 @@ import (
 // empty page, so a partial translation is always safe.
 var translations = map[string]map[string]string{
 	"fr": {
+		"The phone is talking to the car; nothing to do.":          "Le téléphone dialogue avec la voiture ; rien à faire.",
 		"%s is paired and connected":                               "%s est appairé et connecté",
 		"%s is paired, not connected":                              "%s est appairé, non connecté",
 		"Adapter: %s (%s)":                                         "Adaptateur : %s (%s)",
