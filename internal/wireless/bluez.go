@@ -151,7 +151,7 @@ func FindDevices(name, address string) ([]*Device, error) {
 			name, address, strings.Join(seen, ", "))
 	}
 	orderCandidates(picked)
-	return picked, nil
+	return plausibleOnly(picked), nil
 }
 
 // orderCandidates sorts paired devices the way dialling wants them: the one the
@@ -205,6 +205,36 @@ func orderCandidates(ds []*Device) {
 		}
 		return ds[i].Address < ds[j].Address
 	})
+}
+
+// plausibleOnly drops paired audio/video devices that cannot be the car in front
+// of the phone: a headset is audio/video like a car kit, but it is not connected,
+// was never used and advertises no Android Auto UUID. Dialling it cost 20s of
+// BlueZ connect timeout and left the adapter busy for the next cycle (measured on
+// a VW MIB3: 40s cycles alternating with br-connection-busy, while the van was
+// right there).
+//
+// A device is plausible when it is connected over Bluetooth (a car that is on
+// keeps the ACL link, and a unit in pairing mode is connected too), or it is the
+// unit that carried the last session, or it advertises the Android Auto UUID.
+//
+// If nothing is plausible the full list is returned: pruning must never leave the
+// daemon with nothing to try after a fresh pairing.
+func plausibleOnly(ds []*Device) []*Device {
+	if len(ds) == 0 {
+		return ds
+	}
+	good := LastGood()
+	keep := make([]*Device, 0, len(ds))
+	for _, d := range ds {
+		if d.Connected || d.Address == good || hasUUID(d.UUIDs, aaUUIDText) {
+			keep = append(keep, d)
+		}
+	}
+	if len(keep) == 0 {
+		return ds
+	}
+	return keep
 }
 
 func variantString(v dbus.Variant) string {

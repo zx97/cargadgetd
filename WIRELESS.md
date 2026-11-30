@@ -369,6 +369,50 @@ the rate is raised too, and `clampBps` stops at 6 Mbps. Matching 720p's
 bits-per-pixel at 1080p would need about 10.8 Mbps, which the encoder is not
 given.
 
+## Audio: the focus request decides what the volume knob controls
+
+The shell's audio goes out on the head unit's media channel, and the phone asks
+for audio focus before sending any PCM. **Which focus type it asks for decides
+what the unit's volume knob acts on for the whole session.**
+
+Measured on a VW MIB3 with `GAIN` (1, "I may play anything"): the unit presented
+the stream as *navigation*, and once the driver switched the unit to its own
+media source the knob stayed bound to that navigation volume — the van's own
+music could not be turned up or down, with the AA session up and no PCM flowing
+at all. Asking for `GAIN_MEDIA_ONLY` (5, "music, not guidance") fixed it: the
+knob went back to the source in use.
+
+```
+audio focus request type=media_only (5)
+audio focus response body=08011000 state=1 granted=true
+```
+
+Two related facts from the same session:
+
+- **`LOSS` must stop the PCM.** The answer carries a state, not a boolean:
+  `GAIN=1`, `GAIN_TRANSIENT=2`, `GAIN_MEDIA_ONLY=5`, `GAIN_TRANSIENT_GUIDANCE_ONLY=6`
+  permit playback; `LOSS=3` and `LOSS_TRANSIENT=4` do not. Testing "non-zero"
+  counted a revocation as permission, so the phone kept streaming into a stream
+  the unit had taken back (`body=08031001`).
+- **The sink needs a margin.** One 33 ms chunk per 30 fps frame is exactly real
+  time, and every hiccup starves the unit: five `audio underflow` lines in
+  twenty seconds preceded the revocation above. The sender now keeps ~100 ms
+  ahead (`audio.force_prime` doubles it).
+
+If a unit still ties its knob to navigation, `audio.type: system` (open the
+stereo sink instead of the mono media one) and `audio.enabled: false` (no AA
+audio channel at all) isolate the cause in one run each.
+
+### Only plausible units are dialled
+
+A paired headset is audio/video, exactly like a car kit, so the class rule alone
+dials it. On the bench that cost a 20 s BlueZ connect timeout per cycle plus
+`br-connection-busy` on the next one, while the van was right there. A candidate
+is kept only when it is connected over Bluetooth (a car that is on keeps the ACL
+link, and a unit in pairing mode is connected), or it carried the last session,
+or it advertises the Android Auto UUID — and the full list is used when none of
+them qualifies, so a fresh pairing is never pruned away.
+
 ### Resolution: `auto` is not always the small mode
 
 `video.size: auto` follows the head unit in this order: an exact codec match for

@@ -102,3 +102,32 @@ func names(ds []*Device) []string {
 	}
 	return out
 }
+
+// A paired headset is audio/video like a car kit, but dialling it costs a 20s
+// timeout and leaves the adapter busy. Only plausible candidates are dialled.
+func TestPlausibleOnlyDropsAnIdleHeadset(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	forgetLastGood()
+
+	van := &Device{Address: "10:32:2C:50:5D:5E", Name: "van", Paired: true, Class: classMIB3, Connected: true}
+	headset := &Device{Address: "AC:BF:71:0D:2D:45", Name: "headset", Paired: true, Class: classHeadset}
+	lab := &Device{Address: "41:00:00:00:9E:F0", Name: "lab", Paired: true, Class: classMelia, UUIDs: []string{aaUUIDText}}
+
+	got := plausibleOnly([]*Device{headset, lab, van})
+	if len(got) != 2 {
+		t.Fatalf("kept %d candidates (%v), want the connected van and the AA unit", len(got), names(got))
+	}
+	for _, d := range got {
+		if d == headset {
+			t.Fatalf("the idle headset was kept: %v", names(got))
+		}
+	}
+
+	// Never prune everything: a fresh pairing with nothing connected must still
+	// be dialled.
+	only := plausibleOnly([]*Device{headset})
+	if len(only) != 1 {
+		t.Fatalf("pruning left nothing to try")
+	}
+	forgetLastGood()
+}
