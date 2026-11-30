@@ -601,8 +601,13 @@ func runSession(md *session.MD, autoAV, usbPace bool, onReady func()) {
 		// it: measured on a VW MIB3, five underflows in twenty seconds, after
 		// which the unit took audio focus back and its volume knob stayed on the
 		// guidance stream.
-		const audioLeadChunks = 3 // ~100ms of slack
-		const audioBurstMax = 4
+		// 100ms was not enough: the unit still reported an AudioUnderflow seven
+		// seconds into a session, because PCM is sent from the video loop and a
+		// slow frame leaves the sink empty. 8 chunks is ~260ms of slack, which
+		// absorbs a video hiccup; the structural fix is a dedicated audio ticker
+		// instead of piggy-backing on the video tick.
+		const audioLeadChunks = 8
+		const audioBurstMax = 8
 		audioSent := 0
 		sendMix := func(_ int, baseTS uint64) {
 			if !wantAudio || !audioOpened.Load() || !md.AudioFocusGranted() {
