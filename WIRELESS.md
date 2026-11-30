@@ -378,9 +378,14 @@ what the unit's volume knob acts on for the whole session.**
 Measured on a VW MIB3 with `GAIN` (1, "I may play anything"): the unit presented
 the stream as *navigation*, and once the driver switched the unit to its own
 media source the knob stayed bound to that navigation volume — the van's own
-music could not be turned up or down, with the AA session up and no PCM flowing
-at all. Asking for `GAIN_MEDIA_ONLY` (5, "music, not guidance") fixed it: the
-knob went back to the source in use.
+music could not be turned up or down.
+
+`GAIN_MEDIA_ONLY` (5, "music, not guidance") is the obvious answer, and it looks
+like it works: with it the knob behaves. It is a trap — that unit **never answers
+the request** (four requests, four 2 s timeouts), so the audio channel never
+opens and there is simply no AA stream to control. The knob was free because the
+phone was silent, not because the unit had reclassified anything. Keep `GAIN`:
+it is the only type the unit grants. The remaining lever is the channel, below.
 
 ```
 audio focus request type=media_only (5)

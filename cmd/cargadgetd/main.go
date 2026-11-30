@@ -590,6 +590,9 @@ func runSession(md *session.MD, autoAV, usbPace bool, onReady func()) {
 		var audioTS uint64
 		var audioBase time.Time
 		audioTSInit := false
+		// silentFrames counts video ticks with an empty mixer, to release the
+		// audio focus once the shell has nothing left to play.
+		silentFrames := 0
 		var audioOpened atomic.Bool
 		var audioOpenMu sync.Mutex
 		var videoTS atomic.Uint64
@@ -978,6 +981,35 @@ func runSession(md *session.MD, autoAV, usbPace bool, onReady func()) {
 			// Steady CBR frames are ~20KB. Log IDRs and scene changes above that.
 			if len(au) > 48*1024 {
 				log.Printf("large video AU %dB", len(au))
+			}
+			// An AA audio stream is not free while it is active: a VW MIB3
+			// binds its volume knob to it, so the driver cannot change the
+			// unit's own music. The shell has nothing to play most of the time
+			// (its mixer is silent), so hold the focus only while it does.
+			if audioOpened.Load() && !usbPace {
+				if ui.Mixer().Pending() {
+					if silentFrames > 0 {
+						silentFrames = 0
+					}
+					if !md.AudioFocusGranted() {
+						pcmMu.Lock()
+						audioTSInit = false // timestamps restart from the video clock
+						pcmMu.Unlock()
+						if err := md.RequestAudioFocus(); err != nil {
+							log.Printf("audio: focus re-request: %v", err)
+						}
+					}
+				} else {
+					silentFrames++
+					// ~2s of silence: hand the volume control back.
+					if silentFrames == 60 && md.AudioFocusGranted() {
+						if err := md.ReleaseAudioFocus(); err != nil {
+							log.Printf("audio: focus release: %v", err)
+						} else {
+							log.Printf("audio: 2s idle — focus released, the car keeps its own volume")
+						}
+					}
+				}
 			}
 			if audioOpened.Load() && md.AudioFocusGranted() && !usbPace {
 				sendMix(1, ts)

@@ -1931,12 +1931,18 @@ func (m *MD) OpenAudio() error {
 		return err
 	}
 	// Request audio focus on the control channel — must be granted before PCM.
-	// GAIN_MEDIA_ONLY (5), not the generic GAIN (1): this stream is the shell's
-	// music, and a head unit that receives the generic request may present it as
-	// guidance, leaving its volume knob on the navigation stream for the whole
-	// session (measured on a VW MIB3).
-	m.log.Printf("audio focus request type=media_only (%d)", AudioFocusReqGainMediaOnly)
-	if err := m.sendEnc(0, 0, MsgAudioFocusRequest, []byte{0x08, AudioFocusReqGainMediaOnly}); err != nil {
+	//
+	// GAIN (1), not GAIN_MEDIA_ONLY (5). MEDIA_ONLY was tried precisely because a
+	// VW MIB3 presented a GAIN stream as navigation and kept its volume knob
+	// there; but that unit never answers the MEDIA_ONLY request at all (four
+	// requests, four 2s timeouts), so the audio never opens and the shell is
+	// silent. GAIN is the only type it grants.
+	//
+	// The channel is the remaining lever: that unit advertises media as mono and
+	// system as stereo, so audio.type: system is the test that distinguishes
+	// "music on the media channel" from "music on the voice channel".
+	m.log.Printf("audio focus request type=gain (%d)", AudioFocusReqGain)
+	if err := m.sendEnc(0, 0, MsgAudioFocusRequest, []byte{0x08, AudioFocusReqGain}); err != nil {
 		return err
 	}
 	select {
@@ -2086,6 +2092,23 @@ func (m *MD) VideoStreaming() bool { return m.videoStreaming.Load() }
 func (m *MD) SendAudioFocusRequest(typ int) error {
 	m.log.Printf("audio focus request type=%d", typ)
 	return m.sendEnc(0, 0, MsgAudioFocusRequest, []byte{0x08, byte(typ)})
+}
+
+// RequestAudioFocus asks for a media focus without waiting, for a stream that
+// went quiet and comes back. The channel stays open; only the focus is
+// re-requested, so StartIndication is not sent twice.
+func (m *MD) RequestAudioFocus() error {
+	return m.SendAudioFocusRequest(AudioFocusReqGain)
+}
+
+// ReleaseAudioFocus says the phone no longer needs the audio. An idle AA audio
+// stream is not free: a VW MIB3 binds its volume knob to it for as long as it is
+// active, so the driver loses control of the unit's own sources. Releasing it
+// when the shell has nothing to play gives that control back, and GAIN is
+// re-requested the moment audio returns.
+func (m *MD) ReleaseAudioFocus() error {
+	m.audioFocusGrant.Store(false)
+	return m.SendAudioFocusRequest(AudioFocusReqNone)
 }
 
 // RequestGuidanceFocus takes a transient guidance focus for one announcement.
