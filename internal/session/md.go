@@ -1930,8 +1930,13 @@ func (m *MD) OpenAudio() error {
 	if err := m.await(wait, 5*time.Second, "audio setup"); err != nil {
 		return err
 	}
-	// Request audio focus (GAIN=1) on control channel — must be granted before PCM.
-	if err := m.sendEnc(0, 0, MsgAudioFocusRequest, []byte{0x08, 0x01}); err != nil {
+	// Request audio focus on the control channel — must be granted before PCM.
+	// GAIN_MEDIA_ONLY (5), not the generic GAIN (1): this stream is the shell's
+	// music, and a head unit that receives the generic request may present it as
+	// guidance, leaving its volume knob on the navigation stream for the whole
+	// session (measured on a VW MIB3).
+	m.log.Printf("audio focus request type=media_only (%d)", AudioFocusReqGainMediaOnly)
+	if err := m.sendEnc(0, 0, MsgAudioFocusRequest, []byte{0x08, AudioFocusReqGainMediaOnly}); err != nil {
 		return err
 	}
 	select {

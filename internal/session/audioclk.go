@@ -2,6 +2,21 @@ package session
 
 import "time"
 
+// AudioFocusRequestType, from aap_protobuf: what the phone asks the head unit
+// for. GAIN is generic ("I may play anything"), GAIN_MEDIA_ONLY says "music,
+// not guidance" - and a unit that receives the generic one may present the
+// stream as guidance, which is exactly the "volume stuck on navigation"
+// symptom measured on a VW MIB3.
+const (
+	AudioFocusReqNone                  = 0
+	AudioFocusReqGain                  = 1
+	AudioFocusReqGainTransient         = 2
+	AudioFocusReqLoss                  = 3
+	AudioFocusReqLossTransient         = 4
+	AudioFocusReqGainMediaOnly         = 5
+	AudioFocusReqGainTransientGuidance = 6
+)
+
 // AudioFocusState, from aap_protobuf AudioFocusStateType.
 const (
 	AudioFocusNone                  = 0
