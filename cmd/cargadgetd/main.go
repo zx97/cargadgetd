@@ -510,7 +510,10 @@ func runSession(md *session.MD, autoAV, usbPace bool, onReady func()) {
 			if pcmChunkMs < 20 {
 				pcmChunkMs = 20
 			}
-			pcmChannels = 1
+			// Channels come from the sink (md.AudioFormat). This used to force
+			// mono, which was harmless while the wrong (mono) sink was picked:
+			// now that media is the 48 kHz stereo one, mono samples were read as
+			// alternating channels - audio played at the wrong pitch and chopped.
 		}
 		tickSet := conf.Audio.TickMs > 0
 		if tickSet {
@@ -590,6 +593,11 @@ func runSession(md *session.MD, autoAV, usbPace bool, onReady func()) {
 		var audioTS uint64
 		var audioBase time.Time
 		audioTSInit := false
+		// audioSilent is true while the mixed PCM is all zeroes. The loopback
+		// feeds the mixer continuously, silence included, so Mixer().Pending()
+		// says nothing about whether the phone is producing sound - and holding
+		// the focus on silence keeps the head unit bound to AA as its source.
+		var audioSilent atomic.Bool
 		// silentFrames counts video ticks with an empty mixer, to release the
 		// audio focus once the shell has nothing left to play.
 		silentFrames := 0
@@ -639,6 +647,7 @@ func runSession(md *session.MD, autoAV, usbPace bool, onReady func()) {
 				}
 				audioTS += uint64(audioTick / time.Microsecond)
 				ui.Mixer().Mix(mixBuf)
+				audioSilent.Store(isSilentPCM(mixBuf))
 				usbDump.write(mixBuf, pcmChannels, sampleRate)
 				if err := md.SendPCM(audioTS, shell.PCM16LE(mixBuf)); err != nil {
 					if errors.Is(err, session.ErrNoAudioCredit) {
@@ -987,7 +996,7 @@ func runSession(md *session.MD, autoAV, usbPace bool, onReady func()) {
 			// unit's own music. The shell has nothing to play most of the time
 			// (its mixer is silent), so hold the focus only while it does.
 			if audioOpened.Load() && !usbPace {
-				if ui.Mixer().Pending() {
+				if !audioSilent.Load() {
 					if silentFrames > 0 {
 						silentFrames = 0
 					}
@@ -1027,6 +1036,17 @@ func runSession(md *session.MD, autoAV, usbPace bool, onReady func()) {
 		log.Printf("session: the head unit sent nothing in %s, dropping the connection", sessionReadyTimeout)
 		return
 	}
+}
+
+// isSilentPCM reports whether every sample is zero, which is how the send loop
+// knows the phone has nothing to play (the loopback streams silence otherwise).
+func isSilentPCM(pcm []int16) bool {
+	for _, v := range pcm {
+		if v != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // bounceUDC detaches and reattaches the gadget from the USB controller so
