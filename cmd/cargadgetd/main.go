@@ -598,6 +598,9 @@ func runSession(md *session.MD, autoAV, usbPace bool, onReady func()) {
 		// says nothing about whether the phone is producing sound - and holding
 		// the focus on silence keeps the head unit bound to AA as its source.
 		var audioSilent atomic.Bool
+		audioSilent.Store(true)
+		audioStop := make(chan struct{})
+		defer close(audioStop)
 		// silentFrames counts video ticks with an empty mixer, to release the
 		// audio focus once the shell has nothing left to play.
 		silentFrames := 0
@@ -714,6 +717,52 @@ func runSession(md *session.MD, autoAV, usbPace bool, onReady func()) {
 				}
 			}
 		}()
+		// The audio sink has its own tick. Sending one 33ms chunk per video
+		// frame tied the audio clock to the video clock, so any slow frame (or a
+		// busy CPU with the screen locked) starved the head unit: two underflows
+		// in eighteen minutes on a MIB3, five in three seconds before the stereo
+		// fix. Here the sink is fed by wall clock and the focus is released on
+		// real silence, which is also what gives the driver the unit's own
+		// volume control back.
+		//
+		// USB keeps its own ticker below, which also watches the ack credit.
+		if !usbPace {
+			go func() {
+				t := time.NewTicker(audioTick)
+				defer t.Stop()
+				for {
+					select {
+					case <-md.Done():
+						return
+					case <-audioStop:
+						return
+					case <-t.C:
+					}
+					if !wantAudio || !audioOpened.Load() {
+						continue
+					}
+					if audioSilent.Load() {
+						silentFrames++
+						// ~2s of silence: hand the volume control back.
+						if silentFrames == 60 && md.AudioFocusGranted() {
+							if err := md.ReleaseAudioFocus(); err != nil {
+								log.Printf("audio: focus release: %v", err)
+							} else {
+								log.Printf("audio: 2s idle — focus released, the car keeps its own volume")
+							}
+						}
+						continue
+					}
+					silentFrames = 0
+					// Deliberately no focus re-request here: if the unit took it back,
+					// the driver chose another source on it. Only a play inside one of
+					// our apps asks again (ensureAudio).
+					if md.AudioFocusGranted() {
+						sendMix(1, videoTS.Load())
+					}
+				}
+			}()
+		}
 		go func() {
 			var touchN uint64
 			for ev := range md.Events {
@@ -822,7 +871,8 @@ func runSession(md *session.MD, autoAV, usbPace bool, onReady func()) {
 				log.Printf("audio ack slow — cool-and-retry (n=%d)", n)
 			}
 		}
-		// USB: independent PCM ticker (Pixel-like). TCP: PCM glued to video loop below.
+		// USB: independent PCM ticker (Pixel-like), the only one that also
+		// watches the MediaAck credit. TCP uses the wall-clock ticker above.
 		if usbPace && wantAudio {
 			go func() {
 				tick := time.NewTicker(audioTick)
@@ -1004,34 +1054,8 @@ func runSession(md *session.MD, autoAV, usbPace bool, onReady func()) {
 			if len(au) > 48*1024 {
 				log.Printf("large video AU %dB", len(au))
 			}
-			// An AA audio stream is not free while it is active: a VW MIB3
-			// binds its volume knob to it, so the driver cannot change the
-			// unit's own music. The shell has nothing to play most of the time
-			// (its mixer is silent), so hold the focus only while it does.
-			if audioOpened.Load() && !usbPace {
-				if !audioSilent.Load() {
-					if silentFrames > 0 {
-						silentFrames = 0
-					}
-					// Deliberately no re-request here. If the unit took the focus
-					// back, the driver chose another source on it: asking again on
-					// the next sample would steal it back from under their finger.
-					// Only a new play inside one of our apps asks (ensureAudio).
-				} else {
-					silentFrames++
-					// ~2s of silence: hand the volume control back.
-					if silentFrames == 60 && md.AudioFocusGranted() {
-						if err := md.ReleaseAudioFocus(); err != nil {
-							log.Printf("audio: focus release: %v", err)
-						} else {
-							log.Printf("audio: 2s idle — focus released, the car keeps its own volume")
-						}
-					}
-				}
-			}
-			if audioOpened.Load() && md.AudioFocusGranted() && !usbPace {
-				sendMix(1, ts)
-			}
+			// PCM is sent by the audio ticker below, on the wall clock: feeding
+			// it from this loop meant a slow frame left the sink empty.
 			nextFrame = nextFrame.Add(framePeriod)
 		}
 	case err := <-errCh:
