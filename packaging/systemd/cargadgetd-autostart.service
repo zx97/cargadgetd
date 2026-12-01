@@ -1,0 +1,25 @@
+# User unit: start the wireless daemon when a paired car connects, stop it when
+# it leaves. Keeps the vendor encoder and the Bluetooth paging off the phone
+# while no car is around, which is most of the time.
+#
+# Install:
+#   install -m644 packaging/systemd/cargadgetd-autostart.service \
+#       ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now cargadgetd-autostart.service
+[Unit]
+Description=cargadgetd — start Android Auto when a car connects
+After=dbus.service
+
+[Service]
+Type=simple
+ExecStart=%h/cargadgetd-deploy/bin/cargadgetd-autostart
+Restart=on-failure
+RestartSec=10
+# The watcher only reads BlueZ properties; the daemon it starts is a separate
+# process group and is stopped explicitly, so a restart here never kills a
+# running projection.
+KillMode=process
+
+[Install]
+WantedBy=default.target
