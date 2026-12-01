@@ -50,6 +50,8 @@ type Shell struct {
 	drawGen    uint64
 	drawEpoch  uint64
 	dropFrames int
+	hungMu     sync.Mutex
+	hungAt     time.Time
 	dropped    int
 	dropEpoch  uint64
 	drawAt     time.Time
@@ -498,11 +500,29 @@ func (s *Shell) Draw(dst *image.RGBA, now time.Time) {
 	s.mu.Unlock()
 	s.kickDraw()
 	if hung, copied := s.takeFrame(dst); hung {
+		// Say it in the log too: the frame only shows it while it lasts, and the
+		// interesting question afterwards is how often and how long it stalled.
+		s.noteHung(id)
 		drawShellError(dst, id, "not responding")
 		return
 	} else if !copied {
 		drawInitPlaceholder(dst, id)
 	}
+}
+
+// noteHung logs a stalled draw at most once every ten seconds, with the frame
+// budget that was blown: dropFrames x frame period.
+func (s *Shell) noteHung(id string) {
+	now := time.Now()
+	s.hungMu.Lock()
+	if now.Sub(s.hungAt) < 10*time.Second {
+		s.hungMu.Unlock()
+		return
+	}
+	s.hungAt = now
+	budget := time.Duration(s.dropFrames) * s.FramePeriod()
+	s.hungMu.Unlock()
+	log.Printf("shell: %s draw still running after %s — painting not-responding", id, budget)
 }
 
 func (s *Shell) enqueueShellKeys(keys []keyEv) {

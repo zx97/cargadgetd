@@ -666,6 +666,19 @@ func runSession(md *session.MD, autoAV, usbPace bool, onReady func()) {
 			audioOpenMu.Lock()
 			defer audioOpenMu.Unlock()
 			if audioOpened.Load() {
+				// The channel is open but the unit may have taken the focus away
+				// (the driver picked another source). A play inside one of our
+				// apps is the only event allowed to ask for it again.
+				if !md.AudioFocusGranted() {
+					log.Printf("audio: an app is playing again — asking the unit for the audio")
+					if err := md.RequestAudioFocus(); err != nil {
+						log.Printf("audio: focus request: %v", err)
+						return
+					}
+					pcmMu.Lock()
+					audioTSInit = false
+					pcmMu.Unlock()
+				}
 				return
 			}
 			if usbPace {
@@ -1000,14 +1013,10 @@ func runSession(md *session.MD, autoAV, usbPace bool, onReady func()) {
 					if silentFrames > 0 {
 						silentFrames = 0
 					}
-					if !md.AudioFocusGranted() {
-						pcmMu.Lock()
-						audioTSInit = false // timestamps restart from the video clock
-						pcmMu.Unlock()
-						if err := md.RequestAudioFocus(); err != nil {
-							log.Printf("audio: focus re-request: %v", err)
-						}
-					}
+					// Deliberately no re-request here. If the unit took the focus
+					// back, the driver chose another source on it: asking again on
+					// the next sample would steal it back from under their finger.
+					// Only a new play inside one of our apps asks (ensureAudio).
 				} else {
 					silentFrames++
 					// ~2s of silence: hand the volume control back.

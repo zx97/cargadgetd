@@ -203,6 +203,11 @@ type MD struct {
 	audioFocusOK    chan struct{}
 	audioFocusOnce  sync.Once
 	audioFocusGrant atomic.Bool
+	// audioFocusLost is set when the unit takes the focus back. From then on the
+	// phone must not ask again on its own: the driver chose another source on the
+	// head unit, and a device that grabs it back is exactly what must not happen.
+	// Only a new play in one of our apps (ensureAudio) may ask again.
+	audioFocusLost atomic.Bool
 
 	audioUnderflowN atomic.Uint64
 	// failErr keeps the reason fail() was called, so the reader can report it
@@ -1054,9 +1059,11 @@ func (m *MD) handle(channel uint8, flags uint8, payload []byte) error {
 		m.capturef("AUDIO_FOCUS", "granted=%v body=%x", granted, body)
 		if granted {
 			m.audioFocusGrant.Store(true)
+			m.audioFocusLost.Store(false)
 			m.audioFocusOnce.Do(func() { close(m.audioFocusOK) })
 		} else {
 			m.audioFocusGrant.Store(false)
+			m.audioFocusLost.Store(true)
 			m.log.Printf("audio focus NOT granted — PCM must stop")
 		}
 		m.emit(Event{Type: "audio_focus", Payload: append([]byte{}, body...)})
@@ -2133,6 +2140,10 @@ func (m *MD) RequestGuidanceFocus() error {
 func (m *MD) RestoreMediaFocus() error {
 	return m.SendAudioFocusRequest(AudioFocusReqGain)
 }
+
+// AudioFocusLostByUnit reports that the head unit took the audio away. The
+// sender must not re-request focus on its own while this is set.
+func (m *MD) AudioFocusLostByUnit() bool { return m.audioFocusLost.Load() }
 
 // AudioFocusGranted is true after a non-zero AudioFocusResponse.
 func (m *MD) AudioFocusGranted() bool { return m.audioFocusGrant.Load() }
