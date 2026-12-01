@@ -599,6 +599,7 @@ func runSession(md *session.MD, autoAV, usbPace bool, onReady func()) {
 		// the focus on silence keeps the head unit bound to AA as its source.
 		var audioSilent atomic.Bool
 		audioSilent.Store(true)
+		var pcmFlowing atomic.Bool
 		audioStop := make(chan struct{})
 		defer close(audioStop)
 		// silentFrames counts video ticks with an empty mixer, to release the
@@ -741,9 +742,21 @@ func runSession(md *session.MD, autoAV, usbPace bool, onReady func()) {
 					if !wantAudio || !audioOpened.Load() {
 						continue
 					}
+					// Send first, judge silence afterwards. Skipping the send on a
+					// silence flag only sendMix updates is a deadlock: the flag
+					// starts true and nothing would ever mix again (measured: no
+					// sound at all after this ticker was introduced).
+					if md.AudioFocusGranted() {
+						sendMix(1, videoTS.Load())
+						if !pcmFlowing.Swap(true) {
+							// One line, once: a granted focus with no PCM on the wire
+							// is exactly the failure that made this ticker silent.
+							log.Printf("audio: PCM flowing (first chunk on the wire)")
+						}
+					}
 					if audioSilent.Load() {
 						silentFrames++
-						// ~2s of silence: hand the volume control back.
+						// ~2s of real silence: hand the volume control back.
 						if silentFrames == 60 && md.AudioFocusGranted() {
 							if err := md.ReleaseAudioFocus(); err != nil {
 								log.Printf("audio: focus release: %v", err)
@@ -751,15 +764,12 @@ func runSession(md *session.MD, autoAV, usbPace bool, onReady func()) {
 								log.Printf("audio: 2s idle — focus released, the car keeps its own volume")
 							}
 						}
-						continue
+					} else {
+						silentFrames = 0
 					}
-					silentFrames = 0
-					// Deliberately no focus re-request here: if the unit took it back,
-					// the driver chose another source on it. Only a play inside one of
-					// our apps asks again (ensureAudio).
-					if md.AudioFocusGranted() {
-						sendMix(1, videoTS.Load())
-					}
+					// Deliberately no focus re-request here: if the unit took it
+					// back, the driver chose another source on it. Only a play
+					// inside one of our apps asks again (ensureAudio).
 				}
 			}()
 		}
