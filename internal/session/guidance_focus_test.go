@@ -50,12 +50,12 @@ func TestGuidanceFocusIsTakenAndReturned(t *testing.T) {
 	if err := md.RequestGuidanceFocus(); err != nil {
 		t.Fatalf("guidance focus: %v", err)
 	}
-	waitFocus(t, hu, session.AudioFocusReqGainTransientGuidance)
+	waitFocus(t, hu, session.AudioFocusReqGainTransient)
 
 	if err := md.RestoreMediaFocus(); err != nil {
 		t.Fatalf("media focus: %v", err)
 	}
-	waitFocus(t, hu, session.AudioFocusReqGainMediaOnly)
+	waitFocus(t, hu, session.AudioFocusReqGain)
 }
 
 func waitFocus(t *testing.T, hu *hupeer.Peer, want int32) {

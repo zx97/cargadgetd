@@ -7,11 +7,21 @@ import (
 	"github.com/cargadgetd/cargadgetd/internal/cfg"
 )
 
-// AudioType from GAL MediaChannel.audio_type.
+// AudioType is MediaChannel.audio_type, an AudioStreamType. The numbering is
+// guidance=1, system=2, media=3 (telephony=4 exists but is never advertised:
+// call audio stays on Bluetooth HFP).
+//
+// It used to be media=1, speech=2, system=3 here, and that is not a cosmetic
+// difference: on both bench units the 48 kHz stereo sink is type 3 and the
+// 16 kHz mono ones are 1 and 2, so the old table opened the *guidance* channel
+// for the shell's music. A VW MIB3 then presented the stream as navigation and
+// bound its volume knob to it for the whole session. The carfish-lib protocol
+// notes document the same numbering.
 const (
-	AudioTypeMedia  = 1
-	AudioTypeSpeech = 2
-	AudioTypeSystem = 3
+	AudioTypeGuidance  = 1
+	AudioTypeSystem    = 2
+	AudioTypeMedia     = 3
+	AudioTypeTelephony = 4
 )
 
 type audioCfg struct {
@@ -24,12 +34,14 @@ func (c audioCfg) String() string {
 
 func audioTypeName(t int) string {
 	switch t {
-	case AudioTypeMedia:
-		return "media"
-	case AudioTypeSpeech:
-		return "speech"
+	case AudioTypeGuidance:
+		return "guidance"
 	case AudioTypeSystem:
 		return "system"
+	case AudioTypeMedia:
+		return "media"
+	case AudioTypeTelephony:
+		return "telephony"
 	default:
 		return fmt.Sprintf("type=%d", t)
 	}
@@ -235,10 +247,10 @@ func audioWant() int {
 
 func audioTypeWant() int {
 	switch strings.ToLower(strings.TrimSpace(cfg.Get().Audio.Type)) {
-	case "media":
+	case "media", "music":
 		return AudioTypeMedia
-	case "speech":
-		return AudioTypeSpeech
+	case "guidance", "speech", "voice":
+		return AudioTypeGuidance
 	case "system":
 		return AudioTypeSystem
 	default:

@@ -2108,10 +2108,13 @@ func (m *MD) RequestAudioFocus() error {
 // re-requested the moment audio returns.
 func (m *MD) ReleaseAudioFocus() error {
 	m.audioFocusGrant.Store(false)
-	return m.SendAudioFocusRequest(AudioFocusReqNone)
+	return m.SendAudioFocusRequest(AudioFocusReqRelease)
 }
 
-// RequestGuidanceFocus takes a transient guidance focus for one announcement.
+// RequestGuidanceFocus asks for a transient gain around one announcement. The
+// request enum has no guidance-specific value; the unit answers with
+// GAIN_TRANSIENT_GUIDANCE_ONLY (state 7), and RestoreMediaFocus hands the volume
+// control back to the music.
 // RestoreMediaFocus must follow it, otherwise the unit keeps its volume knob on
 // the navigation stream for the rest of the session - the exact symptom a VW
 // MIB3 showed when the phone asked for the generic GAIN instead of a specific
@@ -2123,12 +2126,12 @@ func (m *MD) ReleaseAudioFocus() error {
 //
 //	RequestGuidanceFocus() -> play the announcement -> RestoreMediaFocus()
 func (m *MD) RequestGuidanceFocus() error {
-	return m.SendAudioFocusRequest(AudioFocusReqGainTransientGuidance)
+	return m.SendAudioFocusRequest(AudioFocusReqGainTransient)
 }
 
 // RestoreMediaFocus gives the unit's volume control back to the music stream.
 func (m *MD) RestoreMediaFocus() error {
-	return m.SendAudioFocusRequest(AudioFocusReqGainMediaOnly)
+	return m.SendAudioFocusRequest(AudioFocusReqGain)
 }
 
 // AudioFocusGranted is true after a non-zero AudioFocusResponse.

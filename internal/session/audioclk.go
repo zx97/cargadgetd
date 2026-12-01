@@ -2,30 +2,29 @@ package session
 
 import "time"
 
-// AudioFocusRequestType, from aap_protobuf: what the phone asks the head unit
-// for. GAIN is generic ("I may play anything"), GAIN_MEDIA_ONLY says "music,
-// not guidance" - and a unit that receives the generic one may present the
-// stream as guidance, which is exactly the "volume stuck on navigation"
-// symptom measured on a VW MIB3.
+// AudioFocusRequestType: what the phone ASKS for. Four values only - there is no
+// MEDIA_ONLY or GUIDANCE_REQUEST in the request enum; those exist only as
+// states. Sending 5 here (as an earlier version did) asks for LOSS_TRANSIENT and
+// the unit ignores it, which cost four 2s timeouts on a VW MIB3.
 const (
-	AudioFocusReqNone                  = 0
-	AudioFocusReqGain                  = 1
-	AudioFocusReqGainTransient         = 2
-	AudioFocusReqLoss                  = 3
-	AudioFocusReqLossTransient         = 4
-	AudioFocusReqGainMediaOnly         = 5
-	AudioFocusReqGainTransientGuidance = 6
+	AudioFocusReqGain              = 1
+	AudioFocusReqGainTransient     = 2
+	AudioFocusReqGainTransientDuck = 3
+	AudioFocusReqRelease           = 4
 )
 
-// AudioFocusState, from aap_protobuf AudioFocusStateType.
+// AudioFocusState is what the head unit ANSWERS. It has one value more than the
+// request enum: LOSS_TRANSIENT_CAN_DUCK sits at 4, which pushes LOSS_TRANSIENT
+// to 5, GAIN_MEDIA_ONLY to 6 and GAIN_TRANSIENT_GUIDANCE_ONLY to 7.
 const (
-	AudioFocusNone                  = 0
-	AudioFocusGain                  = 1
-	AudioFocusGainTransient         = 2
-	AudioFocusLoss                  = 3
-	AudioFocusLossTransient         = 4
-	AudioFocusGainMediaOnly         = 5
-	AudioFocusGainTransientGuidance = 6
+	AudioFocusStateInvalid           = 0
+	AudioFocusStateGain              = 1
+	AudioFocusStateGainTransient     = 2
+	AudioFocusStateLoss              = 3
+	AudioFocusStateLossTransientDuck = 4
+	AudioFocusStateLossTransient     = 5
+	AudioFocusStateGainMediaOnly     = 6
+	AudioFocusStateGainGuidanceOnly  = 7
 )
 
 // AudioFocusGrantedState reports whether a state means "you may play".
@@ -36,9 +35,13 @@ const (
 // into a stream it no longer owned.
 func AudioFocusGrantedState(state int) bool {
 	switch state {
-	case AudioFocusGain, AudioFocusGainTransient, AudioFocusGainMediaOnly, AudioFocusGainTransientGuidance:
+	case AudioFocusStateGain, AudioFocusStateGainTransient,
+		AudioFocusStateGainMediaOnly, AudioFocusStateGainGuidanceOnly:
 		return true
 	}
+	// LOSS_TRANSIENT_CAN_DUCK (4) would mean "keep playing, quieter"; the shell
+	// has no per-stream gain, so it stops like the other losses rather than
+	// ignoring the unit's request.
 	return false
 }
 

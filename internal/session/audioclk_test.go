@@ -6,13 +6,13 @@ import (
 )
 
 func TestAudioFocusGrantedState(t *testing.T) {
-	grants := []int{AudioFocusGain, AudioFocusGainTransient, AudioFocusGainMediaOnly, AudioFocusGainTransientGuidance}
+	grants := []int{AudioFocusStateGain, AudioFocusStateGainTransient, AudioFocusStateGainMediaOnly, AudioFocusStateGainGuidanceOnly}
 	for _, s := range grants {
 		if !AudioFocusGrantedState(s) {
 			t.Errorf("state %d must be a grant", s)
 		}
 	}
-	for _, s := range []int{AudioFocusNone, AudioFocusLoss, AudioFocusLossTransient} {
+	for _, s := range []int{AudioFocusStateInvalid, AudioFocusStateLoss, AudioFocusStateLossTransient} {
 		if AudioFocusGrantedState(s) {
 			t.Errorf("state %d must not be a grant", s)
 		}

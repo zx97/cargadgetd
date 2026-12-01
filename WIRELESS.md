@@ -369,6 +369,33 @@ the rate is raised too, and `clampBps` stops at 6 Mbps. Matching 720p's
 bits-per-pixel at 1080p would need about 10.8 Mbps, which the encoder is not
 given.
 
+## Audio: the channel numbering was wrong
+
+`audio_type` on an audio sink is an `AudioStreamType`: **guidance=1, system=2,
+media=3** (telephony=4 exists and is never advertised). This code had media=1 and
+system=3, which is not cosmetic — it opened the *guidance* channel for the
+shell's music:
+
+| Unit | Sink | Value | Config | What it is |
+| --- | --- | --- | --- | --- |
+| lab | ch4 | 3 | 48 kHz stereo | MEDIA |
+| lab | ch5 | 1 | 16 kHz mono | GUIDANCE |
+| lab | ch6 | 2 | 16 kHz mono | SYSTEM |
+| van | ch5 | 3 | 48 kHz stereo | MEDIA |
+| van | ch6 | 1 | 48 kHz mono | GUIDANCE |
+
+The 48 kHz stereo sink is media on both units; a "media" channel at 16 kHz mono
+is a voice channel. Opening guidance is why a VW MIB3 presented the stream as
+navigation and kept its volume knob on it. `TestAudioTypesMatchTheBenchUnits`
+pins both SDRs.
+
+The focus enums have the same trap, in the other direction: a *request* is only
+`GAIN=1, GAIN_TRANSIENT=2, GAIN_TRANSIENT_MAY_DUCK=3, RELEASE=4`, while a
+*state* (the answer) also has `LOSS_TRANSIENT_CAN_DUCK=4`, so its `LOSS=3`,
+`LOSS_TRANSIENT=5`, `GAIN_MEDIA_ONLY=6` and `GAIN_TRANSIENT_GUIDANCE_ONLY=7`.
+Asking for 5, as this code did for a while, asks for a loss: the unit ignores it
+and the audio never opens.
+
 ## Audio: the focus request decides what the volume knob controls
 
 The shell's audio goes out on the head unit's media channel, and the phone asks
