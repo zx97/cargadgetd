@@ -14,7 +14,10 @@ type Mixer struct {
 	pending []int16
 	onPlay  func()
 	primed  bool // true after we have held one Mix-chunk ahead
-	closed  bool // PlayBlocking returns; session capture is stopping
+	// underrun counts consecutive Mix calls with an empty queue, so the
+	// prebuffer is only rebuilt after a real gap, not after jitter.
+	underrun int
+	closed   bool // PlayBlocking returns; session capture is stopping
 }
 
 func NewMixer(rate, chans int) *Mixer {
@@ -130,7 +133,15 @@ func (m *Mixer) Pending() bool {
 
 // Mix writes one host-format chunk into dst (zeros dst first).
 // Starts only after two full chunks are queued (one to send, one ahead).
-// Never copies a partial chunk — a short buffer is silence, not a click.
+//
+// A short buffer is padded with silence rather than answered with a whole
+// silent chunk. The old rule ("a short buffer is silence, not a click") turned
+// every time the producer fell behind into 33 ms of silence, and a producer that
+// is slower than the consumer (a plugin that generates audio from its draw, for
+// instance) then produces sound in bursts: a recorded 440 Hz tone came out in
+// 50-100 ms pieces with 15-25% dips. Padding keeps the clock continuous and the
+// discontinuity is a single sample; the prebuffer is only rebuilt after half a
+// second of nothing, which is a real gap, not jitter.
 func (m *Mixer) Mix(dst []int16) {
 	for i := range dst {
 		dst[i] = 0
@@ -147,14 +158,23 @@ func (m *Mixer) Mix(dst []int16) {
 		}
 		m.primed = true
 	}
-	if len(m.pending) < need {
-		if len(m.pending) == 0 {
-			m.primed = false
+	n := copy(dst, m.pending)
+	m.pending = m.pending[n:]
+	if n < need {
+		if n == 0 {
+			// Nothing at all: give a slow producer half a second before the
+			// prebuffer requirement comes back.
+			m.underrun++
+			if m.underrun > 15 {
+				m.primed = false
+				m.underrun = 0
+			}
+		} else {
+			m.underrun = 0
 		}
-		return
+	} else {
+		m.underrun = 0
 	}
-	copy(dst, m.pending[:need])
-	m.pending = m.pending[need:]
 	m.cond.Broadcast()
 }
 

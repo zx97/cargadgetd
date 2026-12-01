@@ -28,6 +28,7 @@
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
+#include <time.h>
 
 /* before the single include: the host play/frame helpers live behind this
  * define, and the include guard would hide them on a second include. */
@@ -41,6 +42,8 @@ static int g_on;
 static double g_phase;   /* sine phase, keeps the tone continuous across buffers */
 static int g_freq = 440; /* 440 or 1000 */
 static int g_w, g_h;
+static struct timespec g_last;
+static int g_have_last;
 static int g_starts; /* how many times play was pressed: 2nd press cycles freq */
 
 /* pixel: the host hands image.RGBA bytes, so little-endian word = 0xAABBGGRR */
@@ -165,6 +168,7 @@ void cargadgetd_app_soundtest_touch(int x, int y, int action)
 	(void)x;
 	if (action != 1) /* only on press */
 		return;
+	g_have_last = 0; /* start the clock for this run */
 	if (y < g_h / 2) {
 		g_starts++;
 		if (g_starts % 2 == 0 && g_on)
@@ -188,14 +192,34 @@ void cargadgetd_app_soundtest_stop(void)
  */
 static void pump_audio(void)
 {
+	struct timespec now;
+	int64_t delta_us;
 	int frames, i;
-	int16_t pcm[48000 / 10 + 64];
+	int16_t pcm[SOUNDTEST_RATE / 5 + 64];
 
 	if (!g_on || !g_host)
 		return;
-	frames = cargadgetd_host_frame_ms(g_host) * SOUNDTEST_RATE / 1000;
+	/* Generate by elapsed time, not by frames drawn: a late draw (the map
+	 * repainting, a busy CPU) used to mean less audio than real time, so the
+	 * sink starved and the tone came out in pieces. Capped at 200 ms so a long
+	 * stall does not turn into a burst. */
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	if (!g_have_last) {
+		g_last = now;
+		g_have_last = 1;
+	}
+	delta_us = (int64_t)(now.tv_sec - g_last.tv_sec) * 1000000 +
+		   (int64_t)(now.tv_nsec - g_last.tv_nsec) / 1000;
+	if (delta_us < 0)
+		delta_us = 0;
+	if (delta_us > 200000)
+		delta_us = 200000;
+	g_last = now;
+	frames = (int)(delta_us * SOUNDTEST_RATE / 1000000);
 	if (frames > (int)(sizeof(pcm) / sizeof(pcm[0])))
 		frames = (int)(sizeof(pcm) / sizeof(pcm[0]));
+	if (frames < 1)
+		return;
 
 	for (i = 0; i < frames; i++) {
 		pcm[i] = (int16_t)(sin(g_phase) * 0.25 * 32767.0);

@@ -148,14 +148,16 @@ func TestPlayBlockingUnblockDropsWaiter(t *testing.T) {
 	}
 }
 
-func TestMixerDoesNotEmitPartialChunk(t *testing.T) {
+// A short buffer is padded, not turned into a whole silent chunk: the padding
+// is what keeps the sink clock continuous when the producer is a moment late.
+func TestMixerPadsAShortChunkInsteadOfSilencingIt(t *testing.T) {
 	m := NewMixer(48000, 1)
 	m.Play([]int16{1, 2, 3}, 3, 1, 48000)
 	dst := make([]int16, 4)
-	m.Mix(dst)
+	m.Mix(dst) // prebuffer: nothing yet, dst stays silent
 	for i, v := range dst {
 		if v != 0 {
-			t.Fatalf("partial Mix dst[%d]=%d", i, v)
+			t.Fatalf("before priming dst[%d]=%d", i, v)
 		}
 	}
 	if len(m.pending) != 3 {
@@ -163,7 +165,19 @@ func TestMixerDoesNotEmitPartialChunk(t *testing.T) {
 	}
 	m.Play([]int16{4, 5, 6, 7, 8}, 5, 1, 48000)
 	m.Mix(dst)
+	// 8 queued, 4 wanted: the first four go out, nothing is padded.
 	if dst[0] != 1 || dst[3] != 4 {
 		t.Fatalf("full chunk %v", dst)
+	}
+	// Now the buffer holds 4; ask for 8 and expect 4 samples + 4 zeros.
+	big := make([]int16, 8)
+	m.Mix(big)
+	if big[0] != 5 || big[3] != 8 {
+		t.Fatalf("pad head %v", big[:4])
+	}
+	for i := 4; i < 8; i++ {
+		if big[i] != 0 {
+			t.Fatalf("pad tail dst[%d]=%d", i, big[i])
+		}
 	}
 }
