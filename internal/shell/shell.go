@@ -52,6 +52,12 @@ type Shell struct {
 	dropFrames int
 	hungMu     sync.Mutex
 	hungAt     time.Time
+	// lastDrawAt and graceUntil detect a suspended phone. When the whole encode
+	// loop stops for a noticeable time (screen off, CPU suspended, the user
+	// waking it), the plugin is not to blame for the next slow draw, and painting
+	// "not responding" is a lie the driver sees on the car screen.
+	lastDrawAt time.Time
+	graceUntil time.Time
 	dropped    int
 	dropEpoch  uint64
 	drawAt     time.Time
@@ -467,6 +473,18 @@ func (s *Shell) showNote(title, body string, icon *image.RGBA) {
 // A shell that failed to open is an error line. A plug.draw that is still
 // running after dropFrames encode ticks is the not-responding line.
 func (s *Shell) Draw(dst *image.RGBA, now time.Time) {
+	// A gap of a second between two draws means the loop itself was stopped, not
+	// that the plugin is slow: give it a couple of seconds to come back before
+	// the miss count may report it.
+	if !s.lastDrawAt.IsZero() {
+		if gap := now.Sub(s.lastDrawAt); gap > time.Second {
+			s.graceUntil = now.Add(2 * time.Second)
+			log.Printf("shell: draw loop paused for %s (screen off or suspend); %s gets a grace period",
+				gap.Round(time.Millisecond), s.shellID)
+			s.clearDropWindow()
+		}
+	}
+	s.lastDrawAt = now
 	keys := s.takeKeys()
 	for _, k := range keys {
 		s.broadcastKey(k)
@@ -500,6 +518,12 @@ func (s *Shell) Draw(dst *image.RGBA, now time.Time) {
 	s.mu.Unlock()
 	s.kickDraw()
 	if hung, copied := s.takeFrame(dst); hung {
+		if now.Before(s.graceUntil) {
+			// The phone was asleep or being woken: leave the last frame on screen
+			// (dst still holds it) and start the count again.
+			s.clearDropWindow()
+			return
+		}
 		// Say it in the log too: the frame only shows it while it lasts, and the
 		// interesting question afterwards is how often and how long it stalled.
 		s.noteHung(id)
@@ -508,6 +532,15 @@ func (s *Shell) Draw(dst *image.RGBA, now time.Time) {
 	} else if !copied {
 		drawInitPlaceholder(dst, id)
 	}
+}
+
+// clearDropWindow forgets the current miss count, so a new stall starts from
+// zero instead of inheriting the frames counted before a suspend.
+func (s *Shell) clearDropWindow() {
+	s.frameMu.Lock()
+	s.dropped = 0
+	s.dropEpoch = 0
+	s.frameMu.Unlock()
 }
 
 // noteHung logs a stalled draw at most once every ten seconds, with the frame

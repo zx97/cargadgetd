@@ -205,6 +205,14 @@ func main() {
 		}
 		defer ssl.Close()
 		md := session.NewMD(rw, ssl, log.Default())
+		// Never let the phone lock while projecting: a blanked phone suspends,
+		// the encode loop stops and the car shows a frozen frame (or "shell not
+		// responding"). Released when this session returns.
+		if cancel, derr := wireless.KeepDisplayOn(log.Printf); derr == nil {
+			defer cancel()
+		} else {
+			log.Printf("display: %v", derr)
+		}
 		md.SetUSBBulk(usbBulk)
 		if !usbBulk {
 			// The official phone pings once a second on wireless links and only
