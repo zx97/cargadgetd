@@ -41,7 +41,7 @@ func main() {
 		certs    = flag.String("certs", "/home/defaultuser/cargadgetd-deploy/reversegearhead.so", "certificate plugin passed to the daemon")
 		iface    = flag.String("iface", "wlan0", "Wi-Fi interface for the wireless path")
 		poll     = flag.Duration("poll", 30*time.Second, "how often to re-read BlueZ as a safety net")
-		offAfter = flag.Duration("off-after", 60*time.Second, "stop the daemon after the car has been away this long")
+		offAfter = flag.Duration("off-after", 10*time.Second, "stop the daemon after the car has been away this long (never while a session is served)")
 		dryRun   = flag.Bool("dry-run", false, "log the decisions, never start or stop anything")
 		ownLog   = flag.String("self-log", "", "append this watcher's own log here (systemd user journals are not always available)")
 	)
@@ -119,28 +119,68 @@ type watcher struct {
 
 	mu       sync.Mutex
 	saidIdle bool
-	started  time.Time
-	cmd      *exec.Cmd
-	absentAt time.Time // when no car was last seen; zero while one is present
+	// pairedSeen is the set of bonded car kits at the previous evaluation;
+	// comparing it is how a pairing and an unpairing are recognised. seeded is
+	// false until the first evaluation, so the bonds present at start-up are not
+	// mistaken for fresh pairings.
+	pairedSeen map[string]bool
+	seeded     bool
+	started    time.Time
+	cmd        *exec.Cmd
+	absentAt   time.Time // when no car was last seen; zero while one is present
 }
 
 // evaluate starts or stops the daemon according to what BlueZ reports.
 func (w *watcher) evaluate(why string) {
-	car, name, err := connectedCar()
+	st, err := readCarState()
 	if err != nil {
 		log.Printf("autostart: %v", err)
 		return
 	}
+	fresh := false
+	unpaired := false
+	for addr := range st.paired {
+		if !w.pairedSeen[addr] {
+			fresh = true
+		}
+	}
+	for addr := range w.pairedSeen {
+		if !st.paired[addr] {
+			unpaired = true
+		}
+	}
+	first := !w.seeded
+	w.seeded = true
+	w.pairedSeen = st.paired
+
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	if car {
+	if unpaired && !st.present {
+		// The bond is gone: the unit cannot be dialled any more, whatever the
+		// session state is.
+		if w.cmd != nil {
+			log.Printf("autostart: the car was unpaired (%s); stopping the daemon", why)
+			w.stop()
+		}
+		return
+	}
+
+	if fresh && !first {
+		log.Printf("autostart: a car kit was just paired (%s); starting the daemon", why)
+	}
+
+	car, name := st.present, st.name
+	if car || (fresh && !first) {
 		w.saidIdle = false
 		w.absentAt = time.Time{}
 		if w.cmd != nil {
 			return
 		}
-		log.Printf("autostart: %s connected (%s); starting the daemon", name, why)
+		if name == "" {
+			name = "a newly paired car kit"
+		}
+		log.Printf("autostart: %s (%s); starting the daemon", name, why)
 		w.start()
 		return
 	}
@@ -161,15 +201,33 @@ func (w *watcher) evaluate(why string) {
 	if time.Since(w.absentAt) < w.offAfter() {
 		return
 	}
+	if sessionActive() {
+		// The car's Bluetooth link is gone but a session is still being served:
+		// the session's own watchdogs decide when it ends, and the next poll
+		// will stop the daemon then.
+		return
+	}
 	log.Printf("autostart: no car for %s; stopping the daemon", w.offAfter())
 	w.stop()
 }
 
 func (w *watcher) offAfter() time.Duration {
 	if w.off <= 0 {
-		return 60 * time.Second
+		return 10 * time.Second
 	}
 	return w.off
+}
+
+// sessionActive reads the marker the daemon keeps while it serves a projection.
+// A Bluetooth link can drop during a session that runs over Wi-Fi; stopping the
+// daemon then would take the projection down for no reason.
+func sessionActive() bool {
+	dir, err := os.UserCacheDir()
+	if err != nil || dir == "" {
+		return false
+	}
+	_, err = os.Stat(filepath.Join(dir, "cargadgetd-session"))
+	return err == nil
 }
 
 func (w *watcher) start() {
@@ -218,42 +276,53 @@ func (w *watcher) stop() {
 	_ = w.cmd.Process.Signal(syscall.SIGTERM)
 }
 
-// connectedCar reports whether a paired audio/video device is connected over
-// Bluetooth right now. Only the class is used: a computer or a phone can be
-// connected too, and starting the projection for them would be wasted work.
-func connectedCar() (bool, string, error) {
+// carState is what BlueZ says about car kits right now.
+//
+// A paired device that is merely listed is NOT presence: BlueZ keeps the bond in
+// its cache with the unit switched off. Presence is Connected, plus the two
+// lifecycle events the owner asked for: a new bond (pairing) starts the daemon,
+// a bond that disappears (unpairing) stops it.
+type carState struct {
+	present bool
+	name    string
+	paired  map[string]bool // bonded audio/video devices, by address
+}
+
+func readCarState() (carState, error) {
+	st := carState{paired: map[string]bool{}}
 	conn, err := dbus.SystemBus()
 	if err != nil {
-		return false, "", err
+		return st, err
 	}
 	var managed map[dbus.ObjectPath]map[string]map[string]dbus.Variant
 	if err := conn.Object(bluezService, "/").
 		Call("org.freedesktop.DBus.ObjectManager.GetManagedObjects", 0).
 		Store(&managed); err != nil {
-		return false, "", err
+		return st, err
 	}
-	for path, ifaces := range managed {
+	for _, ifaces := range managed {
 		props, ok := ifaces[deviceIface]
 		if !ok {
-			continue
-		}
-		if !variantBool(props["Paired"]) || !variantBool(props["Connected"]) {
 			continue
 		}
 		c, _ := props["Class"].Value().(uint32)
 		if (c>>8)&0x1f != 0x04 { // audio/video major class
 			continue
 		}
+		addr := variantString(props["Address"])
 		name := variantString(props["Name"])
 		if name == "" {
 			name = variantString(props["Alias"])
 		}
-		if name == "" {
-			name = filepath.Base(string(path))
+		if variantBool(props["Paired"]) {
+			st.paired[addr] = true
 		}
-		return true, name, nil
+		if variantBool(props["Connected"]) {
+			st.present = true
+			st.name = name
+		}
 	}
-	return false, "", nil
+	return st, nil
 }
 
 func variantBool(v dbus.Variant) bool {

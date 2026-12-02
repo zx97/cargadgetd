@@ -308,6 +308,8 @@ func main() {
 			Passive:   *wirelessPassive,
 			Logf:      log.Printf,
 		}, st, func(conn net.Conn) {
+			markSession(true)
+			defer markSession(false)
 			// "Session Android Auto" only turns green when the head unit has
 			// really started it (SDR received), not when TCP merely connected.
 			serve(conn, "wireless", false, func() {
@@ -1087,6 +1089,31 @@ func runSession(md *session.MD, autoAV, usbPace bool, onReady func()) {
 		log.Printf("session: the head unit sent nothing in %s, dropping the connection", sessionReadyTimeout)
 		return
 	}
+}
+
+// sessionMarker is written while a projection is served. The autostart watcher
+// reads it before stopping the daemon: a Bluetooth link that drops mid-session
+// must not take a session running over Wi-Fi down with it.
+func sessionMarker() string {
+	dir, err := os.UserCacheDir()
+	if err != nil || dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "cargadgetd-session")
+}
+
+// markSession writes or removes the marker. Best effort: a missing marker only
+// makes the watcher wait for the session to end on its own.
+func markSession(on bool) {
+	p := sessionMarker()
+	if p == "" {
+		return
+	}
+	if !on {
+		_ = os.Remove(p)
+		return
+	}
+	_ = os.WriteFile(p, []byte("1\n"), 0o644)
 }
 
 // isSilentPCM reports whether every sample is zero, which is how the send loop
