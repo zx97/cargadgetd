@@ -617,7 +617,7 @@ func runSession(md *session.MD, autoAV, usbPace bool, onReady func()) {
 		var audioOpenMu sync.Mutex
 		var videoTS atomic.Uint64
 		mixBuf := make([]int16, chunkSamples*pcmChannels)
-		usbDump := newPCMDumper("usb")
+		usbDump := newPCMDumper("sent")
 		defer usbDump.close()
 		// The sink has to stay ahead of real time. Sending exactly one 33ms chunk
 		// per 30fps frame leaves no margin, and every scheduling hiccup starves
@@ -1232,7 +1232,10 @@ func newPCMDumper(tag string) *pcmDumper {
 		return nil
 	}
 	log.Printf("pcm dump %s -> %s", tag, f.Name())
-	return &pcmDumper{f: f, left: 48000 * 2 * 2 * 2, tag: tag}
+	// 30 s of stereo 48 kHz: enough to see whether the stream is continuous
+	// (a tone that comes out in bursts shows it within two seconds), where four
+	// seconds only caught the beginning of a session.
+	return &pcmDumper{f: f, left: 48000 * 2 * 30, tag: tag}
 }
 
 func (d *pcmDumper) write(pcm []int16, ch, rate int) {
