@@ -28,7 +28,9 @@
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
+#include <pthread.h>
 #include <time.h>
+#include <unistd.h>
 
 /* before the single include: the host play/frame helpers live behind this
  * define, and the include guard would hide them on a second include. */
@@ -44,6 +46,13 @@ static int g_freq = 440; /* 440 or 1000 */
 static int g_w, g_h;
 static struct timespec g_last;
 static int g_have_last;
+
+/* The tone must not depend on drawing. The shell only paints the app that is on
+ * screen, so generating audio from draw() produced bursts: a recorded 15 s test
+ * held eight pieces of 50-230 ms, with real holes between them. A thread of its
+ * own keeps the sink fed whether the app is visible or not. */
+static pthread_t g_thread;
+static volatile int g_thread_on;
 static int g_starts; /* how many times play was pressed: 2nd press cycles freq */
 
 /* pixel: the host hands image.RGBA bytes, so little-endian word = 0xAABBGGRR */
@@ -110,11 +119,29 @@ static void draw_trace(uint32_t *rgba, int w, int stride, int y0, int y1)
 	}
 }
 
+static void *tone_thread(void *arg)
+{
+	(void)arg;
+	while (g_thread_on) {
+		if (g_on)
+			pump_audio();
+		else
+			g_have_last = 0;
+		usleep(10000); /* 10 ms */
+	}
+	return NULL;
+}
+
 void cargadgetd_app_soundtest_init(const struct cargadgetd_host *host)
 {
 	g_host = host;
 	g_on = 0;
 	g_phase = 0.0;
+	if (!g_thread_on) {
+		g_thread_on = 1;
+		if (pthread_create(&g_thread, NULL, tone_thread, NULL) != 0)
+			g_thread_on = 0; /* fall back to per-draw generation below */
+	}
 }
 
 const char *cargadgetd_app_soundtest_name(void)
@@ -131,7 +158,8 @@ void cargadgetd_app_soundtest_draw(uint32_t *rgba, int w, int h, int stride)
 	int half = h / 2;
 	int strip0, strip1;
 
-	pump_audio();
+	if (!g_thread_on)
+		pump_audio(); /* no thread available: keep the old behaviour */
 	g_w = w;
 	g_h = h;
 	if (!rgba || w <= 0 || h <= 0)
@@ -182,6 +210,7 @@ void cargadgetd_app_soundtest_touch(int x, int y, int action)
 void cargadgetd_app_soundtest_stop(void)
 {
 	g_on = 0;
+	g_thread_on = 0;
 }
 
 /*
