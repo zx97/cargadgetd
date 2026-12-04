@@ -239,3 +239,31 @@ func TestMixerHoldsStereoWithoutIndexingPastTheChunk(t *testing.T) {
 		t.Fatal("held frames not reported")
 	}
 }
+
+// A producer that stops for good must not become a 33 ms buzz. Holding is for a
+// producer that is LATE, not for one that is gone: after half a second of an
+// empty queue the mixer unprimes and Mix goes silent again.
+func TestMixerStopsHoldingWhenTheProducerIsGone(t *testing.T) {
+	m := NewMixer(48000, 1)
+	chunk := make([]int16, 16)
+	for i := range chunk {
+		chunk[i] = 1000 + int16(i)
+	}
+	m.Play(chunk, 16, 1, 48000)
+	m.Play(chunk, 16, 1, 48000)
+	dst := make([]int16, 16)
+	m.Mix(dst)
+	m.Mix(dst)
+	// Queue empty from here on. Hold for a while, then go quiet.
+	for i := 0; i < 20; i++ {
+		m.Mix(dst)
+	}
+	for i, v := range dst {
+		if v != 0 {
+			t.Fatalf("still holding after 20 empty chunks (dst[%d]=%d): a stopped producer would buzz", i, v)
+		}
+	}
+	if f, s := m.Held(); f == 0 || s == 0 {
+		t.Fatalf("held frames=%d shorts=%d, expected the hold before giving up", f, s)
+	}
+}
