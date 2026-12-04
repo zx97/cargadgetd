@@ -382,13 +382,17 @@ func dbusErrText(err error) string {
 // head unit can find the phone for the first wireless pairing. The D-Bus write
 // needs root, so the setuid gadget helper is used when the direct call is
 // refused.
-func (d *Device) EnsureAdapter(logf func(string, ...any)) {
+//
+// It returns whether the adapter is powered afterwards. A caller needs that to
+// tell "the car is switched off" from "our own Bluetooth is off": paging with
+// the adapter down costs seconds per candidate and blames the car.
+func (d *Device) EnsureAdapter(logf func(string, ...any)) bool {
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
 	if d.Adapter == "" {
 		logf("bluetooth: adapter path unknown")
-		return
+		return false
 	}
 	// Read before writing: the setup writes need root, and the daemon pays for
 	// the refused D-Bus call plus the setuid helper on every attempt (2.4s
@@ -396,7 +400,7 @@ func (d *Device) EnsureAdapter(logf func(string, ...any)) {
 	// nothing to do.
 	if ok, why := adapterReady(d.Adapter); ok {
 		logf("bluetooth: adapter already configured (%s)", why)
-		return
+		return true
 	}
 	if err := AdapterSetup(d.Adapter); err != nil {
 		logf("bluetooth: adapter direct: %v", err)
@@ -417,16 +421,21 @@ func (d *Device) EnsureAdapter(logf func(string, ...any)) {
 	conn, err := dbus.SystemBus()
 	if err != nil {
 		logf("bluetooth: adapter: %v", err)
-		return
+		return false
 	}
-	if props, err := adapterProps(conn, d.Adapter); err == nil {
-		logf("bluetooth: adapter address=%s powered=%v discoverable=%v pairable=%v discovering=%v",
-			variantString(props["Address"]),
-			variantBool(props["Powered"]),
-			variantBool(props["Discoverable"]),
-			variantBool(props["Pairable"]),
-			variantBool(props["Discovering"]))
+	props, err := adapterProps(conn, d.Adapter)
+	if err != nil {
+		logf("bluetooth: adapter properties: %v", err)
+		return false
 	}
+	powered := variantBool(props["Powered"])
+	logf("bluetooth: adapter address=%s powered=%v discoverable=%v pairable=%v discovering=%v",
+		variantString(props["Address"]),
+		powered,
+		variantBool(props["Discoverable"]),
+		variantBool(props["Pairable"]),
+		variantBool(props["Discovering"]))
+	return powered
 }
 
 // WaitConnected polls Device1.Connected until the ACL link is up, logging each

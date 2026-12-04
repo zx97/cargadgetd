@@ -137,8 +137,17 @@ func Dial(ctx context.Context, opt Options) (conn net.Conn, err error) {
 	go connmanScan()
 
 	t = time.Now()
-	dev.EnsureAdapter(opt.logf)
+	powered := dev.EnsureAdapter(opt.logf)
 	opt.logf("bluetooth: adapter setup took %s", sinceText(t))
+	if !powered {
+		// Paging two paired units with our own adapter off costs four seconds
+		// each plus a four second wait, and then blames the car ("unreachable,
+		// ignition on?"). That is the wrong half of the problem, and it is why a
+		// phone with Bluetooth switched off looked like a car that would not
+		// answer. Nothing below can work without the adapter.
+		st.Set("Bluetooth", false, "the phone's Bluetooth is off")
+		return nil, errBluetoothOff
+	}
 	st.Step("Bluetooth ready (adapter %s)", dev.Adapter)
 	logWiFi(opt.Interface, opt.logf)
 	if services, err := connmanWiFiServices(); err != nil {
@@ -252,6 +261,11 @@ func Dial(ctx context.Context, opt Options) (conn net.Conn, err error) {
 	// Try every candidate in turn: a head unit that is switched off must not
 	// stop the daemon from finding one that is on. A pinned name or address
 	// leaves a single candidate, so the behaviour is unchanged there.
+	// Paging every candidate at once was tried and reverted: BlueZ serialises
+	// the pages on one controller, so the first unit's page went from 7.7 s to
+	// 15.4 s and the total time to a verdict did not move (measured 2026-12-04).
+	// The cost is the controller's page timeout, not the loop.
+
 	var lastErr error
 	for i, cand := range devices {
 		if i > 0 {
@@ -306,14 +320,21 @@ func dialCandidate(ctx context.Context, cand *Device, opt Options, st *Status, g
 			opt.logf("bluetooth: Device1.Connect returned OK in %s", sinceText(t))
 		}
 	}
-	if cand.WaitConnected(4*time.Second, opt.logf) {
+	// A page timeout means the unit did not answer, so the link is not coming.
+	// Waiting the full four seconds for it doubles what an absent car costs per
+	// candidate (18.5 s to fail with two paired units, measured 2026-12-04).
+	wait := 4 * time.Second
+	if linkErr != nil && hardLinkFailure(linkErr) {
+		wait = time.Second
+	}
+	if cand.WaitConnected(wait, opt.logf) {
 		opt.logf("bluetooth: link up")
 		st.Set("Bluetooth link", true, "link up")
 	} else {
 		// Nothing else can work without the ACL link, and the next candidate
 		// deserves the time: a head unit that is switched off must not cost a
 		// full SDP and probe cycle.
-		opt.logf("bluetooth: link still down after 4s, skipping %s", cand.Name)
+		opt.logf("bluetooth: link still down after %s, skipping %s", sinceText(t), cand.Name)
 		NoteAbsent(cand.Address)
 		human := humanBluetoothError(linkErr)
 		if human == nil {
@@ -403,6 +424,25 @@ func dialCandidate(ctx context.Context, cand *Device, opt Options, st *Status, g
 // errCarAbsent marks "nothing answered", the normal case at home: the page
 // shows "waiting for the car" instead of an error.
 var errCarAbsent = errors.New("car absent")
+
+// hardLinkFailure reports errors that no amount of waiting fixes: the unit did
+// not answer the page, or our own adapter cannot page at all.
+func hardLinkFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	for _, k := range []string{"page-timeout", "page timeout", "not-powered", "not powered", "unreachable"} {
+		if strings.Contains(s, k) {
+			return true
+		}
+	}
+	return false
+}
+
+// errBluetoothOff is its own answer, not a flavour of "car absent": the phone
+// can do something about it, and the page cannot.
+var errBluetoothOff = errors.New("Bluetooth is off on the phone (turn it on in Settings; over SSH the adapter cannot be powered)")
 
 // humanBluetoothError turns raw BlueZ/L2CAP failures into one sentence the
 // driver can act on. The raw error stays in the log.
