@@ -90,6 +90,13 @@ func main() {
 			ref = v
 		}
 	}
+	if ref < 0.01 {
+		// Noise floor: a channel that has been open for a while carries tiny
+		// non-zero values, and calling that "audible" would report steps in
+		// something nobody can hear.
+		fmt.Printf("silence: peak envelope %.4f, below 0.01; nothing to judge\n", ref)
+		return
+	}
 	first, last := -1, -1
 	for i, v := range env {
 		if v > ref*0.10 {

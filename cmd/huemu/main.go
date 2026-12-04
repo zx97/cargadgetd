@@ -38,7 +38,16 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:5277", "MD address (host:port)")
 	wait := flag.Duration("wait", 30*time.Second, "how long to keep the session open")
 	sdrHex := flag.String("sdr", "", "replay this ServiceDiscoveryResponse (hex) instead of the built-in one")
+	profile := flag.String("profile", "", "behave like this captured head unit ("+strings.Join(hupeer.Profiles(), ", ")+")")
 	flag.Parse()
+	if *profile != "" {
+		raw, err := hupeer.Profile(*profile)
+		if err != nil {
+			log.Fatalf("-profile: %v", err)
+		}
+		hupeer.CustomSDR = raw
+		log.Printf("hu: replaying the captured SDR of %q (%d bytes)", *profile, len(raw))
+	}
 	if *sdrHex != "" {
 		raw, err := hex.DecodeString(strings.TrimSpace(*sdrHex))
 		if err != nil {

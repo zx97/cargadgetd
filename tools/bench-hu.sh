@@ -13,6 +13,10 @@
 #   PRESET=wide|ford|small   screen to fake (default wide = 1280x720 + touch)
 #   FRAMES=300               stop after this many decoded frames (30 s cap)
 #   TAPS="x,y x,y"           tap these points before the screenshot
+#   RES=WxH MARGINS=WxH TOUCH=WxH
+#                            override the screen: margins are the unit's own
+#                            totals, so RES=1280x720 MARGINS=0x144 reproduces a
+#                            VW MIB3 config (UI 1280x576 with 72 px bars)
 #   BENCH_DIR=/dev/shm/...   where the capture, frame and log go
 #   CARFISH_TOOLS=...        directory holding hu_sim.py
 #   HUSIM_PY=...             python that has protobuf, numpy and cv2
@@ -42,6 +46,9 @@ set -- --host "$host" --port "$port" --preset "$preset" \
 for t in ${TAPS:-}; do
 	set -- "$@" --tap "$t"
 done
+[ -n "${RES:-}" ] && set -- "$@" --res "$RES"
+[ -n "${MARGINS:-}" ] && set -- "$@" --margins "$MARGINS"
+[ -n "${TOUCH:-}" ] && set -- "$@" --touch "$TOUCH"
 
 echo "bench-hu: $host:$port preset=$preset frames=$frames -> $work"
 SIM_AUDIO_DUMP="$work/audio.s16le" "$py" "$tools/hu_sim.py" "$@" >"$work/sim.log" 2>&1 || true

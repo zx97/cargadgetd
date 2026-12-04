@@ -35,7 +35,16 @@ func main() {
 	iface := flag.String("iface", "", "interface whose IPv4 address is advertised (default: route to the peer)")
 	phone := flag.String("phone", "", "phone IPv4, only used to pick the local address")
 	wait := flag.Duration("wait", 3*time.Minute, "how long to wait for the phone")
+	profile := flag.String("profile", "", "behave like this captured head unit (mib3, ...): the SDR the real car sent")
 	flag.Parse()
+	if *profile != "" {
+		raw, err := hupeer.Profile(*profile)
+		if err != nil {
+			log.Fatalf("fakecar: %v", err)
+		}
+		hupeer.CustomSDR = raw
+		log.Printf("fakecar: replaying the captured SDR of %q (%d bytes)", *profile, len(raw))
+	}
 
 	logf := log.Printf
 
