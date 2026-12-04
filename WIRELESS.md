@@ -483,6 +483,38 @@ CARGADGETD_PLUGIN_DIR=~/.local/share/cargadgetd/plugins-test \
 python3 carfish-lib/tools/hu_sim.py --host 127.0.0.1 --port 5277
 ```
 
+### What the phone really sends, through its own PulseAudio
+
+The desktop bench proves the sender; only the phone proves the producer. Same
+method, with the daemon running on the Jolla in TCP-listen mode
+(`daemon.listen: tcp://0.0.0.0:5277`) and `hu_sim.py` on the laptop connecting to
+it: 30 s of a 440 Hz tone played into `sink.null` with `paplay` (the sink the
+music loopback records) came out of the simulated head unit with:
+
+| | result |
+|---|---|
+| tone received | 30.01 s, peak 0.250, RMS 0.1767 (= 0.25/√2) |
+| sample steps above 2× the sine limit | **0**, largest step 0.014 |
+| holes inside the tone | **0** (the single zero block is the silence→tone boundary) |
+
+The daemon logged 21 `audio: producer late` lines during that tone: the loopback
+does run short on this phone, a few per cent, which is precisely the case that
+used to become silent holes. So the choppiness the driver heard is explained by
+the producer, and absorbed by the mixer.
+
+Two cautions for anyone repeating this:
+
+- **Measure content, not arrival.** The simulator decodes 1080p in Python, so its
+  read timings show p99 gaps of 674 ms even when the stream is fine. The PCM
+  content is authoritative; the arrival log measures the simulator.
+- `-config` replaces the whole configuration: a bench file without a `usb:`
+  section silently disables `usb.pcm_dump`, and the dump file then stays at the
+  size of the previous run.
+
+The loopback's own line, `loopback: cap L~445Hz zc=38`, wobbles between 434 and
+445 Hz for a 440 Hz source: that is the resolution of its zero-crossing estimate
+over a short window, not a measured rate error.
+
 ### Testing the audio path without a music app
 
 `tools/app-soundtest` (source, build command and use are in its README) is a tone
