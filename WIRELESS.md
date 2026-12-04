@@ -480,8 +480,21 @@ instead of the phone's:
 ```
 CARGADGETD_PLUGIN_DIR=~/.local/share/cargadgetd/plugins-test \
   ./out/cargadgetd-md.amd64 -config bench.yaml -test-tone 20 -test-tone-late
-python3 carfish-lib/tools/hu_sim.py --host 127.0.0.1 --port 5277
+tools/bench-hu.sh                    # simulator + PCM capture + measurement
+tools/bench-hu.sh 10.0.1.18 5277     # the phone instead of the desk
 ```
+
+`tools/bench-hu.sh` runs `hu_sim.py` headless (it needs `CARFISH_TOOLS` and a
+python with `protobuf`, `numpy` and `cv2`), saves what the unit would display as
+`$BENCH_DIR/frame.png`, dumps the media audio and feeds it to
+`tools/pcmcheck` (`go build -o out/pcmcheck ./tools/pcmcheck`). `PRESET=ford`
+fakes a 1080p unit with margins, `PRESET=wide` a 720p one with touch, `TAPS="x,y"`
+taps a point before the screenshot, `FRAMES` bounds the run.
+
+`pcmcheck` prints exactly the table above: audible segments, holes, and sample
+steps that the waveform cannot produce, from a capture file. It is the number to
+quote in a bug report: "136 steps of 0.24 in 12 s" is a defect, "0 steps, worst
+0.014" is clean audio.
 
 ### What the phone really sends, through its own PulseAudio
 
