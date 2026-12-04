@@ -1259,10 +1259,10 @@ func newPCMDumper(tag string) *pcmDumper {
 		return nil
 	}
 	log.Printf("pcm dump %s -> %s", tag, f.Name())
-	// 30 s of stereo 48 kHz: enough to see whether the stream is continuous
-	// (a tone that comes out in bursts shows it within two seconds), where four
-	// seconds only caught the beginning of a session.
-	return &pcmDumper{f: f, left: 48000 * 2 * 30, tag: tag}
+	// Five minutes of stereo 48 kHz. The tone is started by hand long after the
+	// audio channel opens, so a short window measured the wrong part of the
+	// session and reported "0.1 s of tone in 15 s" while the buffer was fine.
+	return &pcmDumper{f: f, left: 48000 * 2 * 300, tag: tag}
 }
 
 func (d *pcmDumper) write(pcm []int16, ch, rate int) {
