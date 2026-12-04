@@ -29,9 +29,18 @@ func wifiSSID(iface string) string {
 }
 
 // wifiIPv4 returns the first IPv4 address on iface, or "".
+//
+// An address is only reported while the interface is up. Taking it down leaves
+// the lease attached (measured 2026-12-04: "ifconfig wlan0 down" kept
+// inet 10.0.1.18 and iw said "Not connected"), and ConnMan went on reporting the
+// technology Powered=true Connected=true with no carrier at all. A caller that
+// asked "is the phone on the car's Wi-Fi?" was told yes by the stale address.
 func wifiIPv4(iface string) string {
 	ifi, err := net.InterfaceByName(iface)
 	if err != nil {
+		return ""
+	}
+	if ifi.Flags&net.FlagUp == 0 {
 		return ""
 	}
 	addrs, err := ifi.Addrs()

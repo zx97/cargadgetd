@@ -604,6 +604,36 @@ large video AU 143210B
 `large video AU` appears above 48 KB, i.e. for keyframes and scene changes: it
 is the quickest way to see whether the burst is still heavy.
 
+### Cutting Wi-Fi to test the failure path
+
+`net.connman.Technology.SetProperty("Powered", false)` on the wifi technology is a
+**silent no-op on this phone** (Sailfish 4.x): the call returns success, and ten
+seconds later `GetProperties` still answers `Powered=true, Connected=true` with
+wlan0 associated. Do not use it to simulate "no Wi-Fi", and do not rely on it to
+save power.
+
+`ifconfig wlan0 down` does cut it, and shows two traps:
+
+| after `ifconfig wlan0 down` | what it said |
+|---|---|
+| `ifconfig wlan0` | flags without UP/RUNNING, **but `inet 10.0.1.18` stayed** |
+| `iw dev wlan0 link` | `Not connected` |
+| ConnMan `GetProperties` | `Powered=true, Connected=true` |
+
+So ConnMan is not a link check, and an IPv4 address is not either: a downed
+interface keeps the lease. `wifiIPv4` therefore returns "" unless the interface
+is up, and anything asking "are we on the car's AP?" must pair the address with
+the SSID.
+
+Restoring is cheap: `ifconfig wlan0 up` followed by `Technology.Scan`
+re-associated with the saved network in under twelve seconds, with no help from
+ConnMan's power property.
+
+Bluetooth is the opposite: the adapter *is* controllable over D-Bus, and the
+daemon's root helper powered a switched-off adapter back on in 0.7 s
+(`bluetooth: adapter address=... powered=true`). A phone with Bluetooth off
+therefore looks, from the log, like a phone that never had the problem.
+
 ## Wi-Fi selection
 
 Two sources, in order:
