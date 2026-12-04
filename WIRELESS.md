@@ -435,6 +435,54 @@ If a unit still ties its knob to navigation, `audio.type: system` (open the
 stereo sink instead of the mono media one) and `audio.enabled: false` (no AA
 audio channel at all) isolate the cause in one run each.
 
+### A late producer must never become silence
+
+The choppiness was measured, not guessed, and it was ours: when the producer
+(a plugin thread, or PulseAudio while the CPU encodes video) fell a few per cent
+behind, `Mixer.Mix` filled the missing frames with zeros. That is a hole in the
+stream, an audible click on the car, and the unit itself reports what it hears:
+
+```
+producer  --Play-->  Mixer  --Mix, every 33ms-->  AA media channel  -->  head unit
+                        |
+                        +-- queue short?  zeros (old)  = hole  -> click, `audio underflow`
+                        +-- queue short?  hold  (now)  = wrap of the last frames, 1 ms fade
+```
+
+Measured on the desktop bench (below), same metric, tone only:
+
+| | tone | all-zero 10 ms blocks | sample deltas > 0.05 | worst step |
+|---|---|---|---|---|
+| zeros (old) | 11.97 s | **1** | **136** (11 per second) | 0.242 |
+| hold (now) | 20.53 s | **0** | 1, at the end of the tone | 0.232 |
+
+A 0.25-amplitude 440 Hz sine cannot step by more than 0.014 between samples, so
+every one of those 136 steps was a real discontinuity. A producer that stops
+altogether still unprimes after half a second of an empty queue: holding for ever
+would be a 33 ms buzz.
+
+The measurement only became trustworthy once the bench stopped using a producer
+that was itself late. `-test-tone N` plays a tone through the real mixer with
+`PlayBlocking` (never late, the reference case); `-test-tone-late` paces it with
+`play + sleep 10ms` (the slow producer, the case that used to click). Both print
+what the hold cost:
+
+```
+audio: producer late — 176.0 ms held in 65 short chunks
+```
+
+The desktop bench substitutes a head unit for the car: `carfish-lib/tools/hu_sim.py`
+speaks AAP over TCP, decodes the video in a window and pipes the media audio to a
+name from `$PATH`, so a three-line `ffplay` stand-in records exactly what the unit
+would receive. `CARGADGETD_PLUGIN_DIR` points the daemon at locally built plugins
+instead of the phone's:
+
+```
+CARGADGETD_PLUGIN_DIR=~/.local/share/cargadgetd/plugins-test \
+  ./out/cargadgetd-md.amd64 -config bench.yaml -test-tone 20 -test-tone-late
+python3 carfish-lib/tools/hu_sim.py --host 127.0.0.1 --port 5277
+```
+
 ### Testing the audio path without a music app
 
 `tools/app-soundtest` (source, build command and use are in its README) is a tone

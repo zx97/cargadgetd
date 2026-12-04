@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 )
 
 // pluginOpener is OpenPlugin; tests swap it to assert Load does not block.
@@ -17,6 +18,16 @@ var (
 
 // PluginDir is the only place the host dlopens C ABI .so apps from.
 const PluginDir = "/usr/lib/cargadgetd/plugins"
+
+// PluginDirPath is where plugins are loaded from. CARGADGETD_PLUGIN_DIR
+// overrides the installed path, which is what makes a desktop build usable: the
+// shipped plugins are built for the phone, and a local test needs its own.
+func PluginDirPath() string {
+	if v := strings.TrimSpace(os.Getenv("CARGADGETD_PLUGIN_DIR")); v != "" {
+		return v
+	}
+	return PluginDir
+}
 
 // ListPlugins returns libcargadgetd_app_<id>.so paths. Other .so files in the
 // directory (reversegearhead.so, a bare music.so) are not apps. The first

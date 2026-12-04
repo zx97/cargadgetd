@@ -12,6 +12,7 @@ import (
 	"image/draw"
 	"io"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -48,6 +49,8 @@ func main() {
 	certDirFlag := flag.String("certs", "", "reversegearhead.so path (default: daemon.certs)")
 	configPath := flag.String("config", "", "YAML config file (default: search path after compiled defaults)")
 	autoAV := flag.Bool("auto-av", true, "open AV channels and stream livevid after SDR")
+	testToneLate := flag.Bool("test-tone-late", false, "pace the test tone with play+sleep instead of PlayBlocking: a producer that runs slightly slow")
+	testTone := flag.Float64("test-tone", 0, "feed this many seconds of a 440 Hz tone into the audio path (bench: no plugin needed)")
 	warmVideo := flag.Bool("warm-video", true, "create the hardware encoder once at start-up, before any car connects")
 	wirelessFlag := flag.Bool("wireless", false, "connect to a paired head unit over Bluetooth/Wi-Fi instead of USB")
 	dialFlag := flag.String("dial", "", "dial a head unit's AAP endpoint directly (tcp://host:port), no Bluetooth pairing needed")
@@ -63,6 +66,8 @@ func main() {
 	certInfo := flag.Bool("cert-info", false, "print the certificate probe and exit")
 	certsFetch := flag.Bool("certs-fetch", false, "download the Android Auto APK, extract the real MD certificate pair, and exit")
 	flag.Parse()
+	testToneSecs = *testTone
+	testToneLag = *testToneLate
 	// Millisecond timestamps: the wireless log is read to compare phase
 	// durations, and whole seconds hide the interesting gaps.
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
@@ -566,10 +571,10 @@ func runSession(md *session.MD, autoAV, usbPace bool, onReady func()) {
 		ui := shell.New(cw, ch, sampleRate, pcmChannels)
 		ui.SetFramePeriod(framePeriod)
 		ui.SetDropFrames(conf.Shell.DropFrames)
-		if err := ui.OpenShell(shell.PluginDir, conf.Shell.ID); err != nil {
+		if err := ui.OpenShell(shell.PluginDirPath(), conf.Shell.ID); err != nil {
 			log.Printf("shell: %v", err)
 		}
-		pluginDirs := []string{shell.PluginDir}
+		pluginDirs := []string{shell.PluginDirPath()}
 		if ids := shell.Load(ui, pluginDirs); len(ids) > 0 {
 			log.Printf("shell: loading %s", strings.Join(ids, ", "))
 			go func() {
@@ -634,6 +639,10 @@ func runSession(md *session.MD, autoAV, usbPace bool, onReady func()) {
 		const audioLeadChunks = 8
 		const audioBurstMax = 8
 		audioSent := 0
+		// Producer-late bookkeeping: the mixer holds audio when it runs short,
+		// and this says how often, instead of leaving a choppy stream unexplained.
+		var heldSeen, heldShorts uint64
+		var heldLogAt time.Time
 		sendMix := func(_ int, baseTS uint64) {
 			if !wantAudio || !audioOpened.Load() || !md.AudioFocusGranted() {
 				return
@@ -662,6 +671,11 @@ func runSession(md *session.MD, autoAV, usbPace bool, onReady func()) {
 				audioTS += uint64(audioTick / time.Microsecond)
 				ui.Mixer().Mix(mixBuf)
 				audioSilent.Store(isSilentPCM(mixBuf))
+				if f, sh := ui.Mixer().Held(); f > heldSeen && time.Since(heldLogAt) > 5*time.Second {
+					log.Printf("audio: producer late — %.1f ms held in %d short chunks",
+						float64(f-heldSeen)*1000/float64(sampleRate), sh-heldShorts)
+					heldSeen, heldShorts, heldLogAt = f, sh, time.Now()
+				}
 				usbDump.write(mixBuf, pcmChannels, sampleRate)
 				if err := md.SendPCM(audioTS, shell.PCM16LE(mixBuf)); err != nil {
 					if errors.Is(err, session.ErrNoAudioCredit) {
@@ -782,6 +796,12 @@ func runSession(md *session.MD, autoAV, usbPace bool, onReady func()) {
 					// inside one of our apps asks again (ensureAudio).
 				}
 			}()
+		}
+		if testToneSecs > 0 {
+			// A bench tone played through the mixer exactly like an app does, so
+			// the whole path (mixer, audio ticker, AA media channel) is exercised
+			// with no plugin and no car: -test-tone 12 on the desktop simulator.
+			go feedTestTone(ui.Mixer(), sampleRate, testToneSecs)
 		}
 		go func() {
 			var touchN uint64
@@ -1114,6 +1134,40 @@ func markSession(on bool) {
 		return
 	}
 	_ = os.WriteFile(p, []byte("1\n"), 0o644)
+}
+
+// feedTestTone pushes a 440 Hz tone into the session's audio path for d
+// seconds, 10 ms at a time, as an app would. Used with -test-tone on a bench.
+// testToneSecs and testToneLag are the bench flags, read once: serve() is a
+// function, not a closure.
+var (
+	testToneSecs float64
+	testToneLag  bool
+)
+
+func feedTestTone(m *shell.Mixer, rate int, d float64) {
+	log.Printf("test tone: feeding %.0fs of 440 Hz through the mixer", d)
+	phase := 0.0
+	end := time.Now().Add(time.Duration(d * float64(time.Second)))
+	for time.Now().Before(end) {
+		buf := make([]int16, rate/100) // 10 ms, mono: what an app's thread pushes
+		for i := range buf {
+			buf[i] = int16(math.Sin(phase) * 0.25 * 32767)
+			phase += 2 * math.Pi * 440 / float64(rate)
+		}
+		if testToneLag {
+			// The bench's slow producer: 10 ms of audio per 10 ms of wall clock,
+			// so every overshoot of the sleep starves the mixer. -test-tone-late
+			// measures what the mixer does about it.
+			m.Play(buf, len(buf), 1, rate)
+			time.Sleep(10 * time.Millisecond)
+			continue
+		}
+		// PlayBlocking: pushes exactly as fast as the consumer drains, i.e. a
+		// producer that is never late. This is the reference case.
+		m.PlayBlocking(buf, len(buf), 1, rate)
+	}
+	log.Printf("test tone: done")
 }
 
 // isSilentPCM reports whether every sample is zero, which is how the send loop

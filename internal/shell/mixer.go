@@ -18,6 +18,13 @@ type Mixer struct {
 	// prebuffer is only rebuilt after a real gap, not after jitter.
 	underrun int
 	closed   bool // PlayBlocking returns; session capture is stopping
+
+	// last is the previous chunk actually written, used to hold audio when the
+	// producer is late. heldFrames and shortChunks count what that cost, so the
+	// daemon can say "the producer is late" instead of leaving us guessing.
+	last        []int16
+	heldFrames  uint64
+	shortChunks uint64
 }
 
 func NewMixer(rate, chans int) *Mixer {
@@ -134,14 +141,18 @@ func (m *Mixer) Pending() bool {
 // Mix writes one host-format chunk into dst (zeros dst first).
 // Starts only after two full chunks are queued (one to send, one ahead).
 //
-// A short buffer is padded with silence rather than answered with a whole
-// silent chunk. The old rule ("a short buffer is silence, not a click") turned
-// every time the producer fell behind into 33 ms of silence, and a producer that
-// is slower than the consumer (a plugin that generates audio from its draw, for
-// instance) then produces sound in bursts: a recorded 440 Hz tone came out in
-// 50-100 ms pieces with 15-25% dips. Padding keeps the clock continuous and the
-// discontinuity is a single sample; the prebuffer is only rebuilt after half a
-// second of nothing, which is a real gap, not jitter.
+// A producer is allowed to be late. When the queue runs short, the missing
+// frames repeat the tail of the audio we do have, crossfaded over one
+// millisecond, instead of padding with silence.
+//
+// Silence was measurably wrong. With the PCM the car receives recorded for 20 s
+// of a 440 Hz tone, a producer that paced itself with "play 10 ms, sleep 10 ms"
+// left an all-zero 10 ms block between two loud windows and sample deltas of
+// 0.24 where a 0.25-amplitude 440 Hz sine cannot exceed 0.014: a hole, which is
+// an audible click, and the car's sink had nothing to play for that instant.
+// Repeating the tail keeps the waveform continuous. A producer that genuinely
+// stops still unprimes after half a second of nothing (a held chunk must not
+// become a 33 ms buzz).
 func (m *Mixer) Mix(dst []int16) {
 	for i := range dst {
 		dst[i] = 0
@@ -160,22 +171,93 @@ func (m *Mixer) Mix(dst []int16) {
 	}
 	n := copy(dst, m.pending)
 	m.pending = m.pending[n:]
-	if n < need {
-		if n == 0 {
-			// Nothing at all: give a slow producer half a second before the
-			// prebuffer requirement comes back.
-			m.underrun++
-			if m.underrun > 15 {
-				m.primed = false
-				m.underrun = 0
-			}
-		} else {
+	if n == need {
+		m.underrun = 0
+		m.last = append(m.last[:0], dst...)
+		m.cond.Broadcast()
+		return
+	}
+	if n == 0 {
+		// Nothing at all: give a slow producer half a second before the
+		// prebuffer requirement comes back.
+		m.underrun++
+		if m.underrun > 15 {
+			m.primed = false
 			m.underrun = 0
 		}
 	} else {
 		m.underrun = 0
 	}
+	m.fillShort(dst, n)
+	if n > 0 {
+		m.last = append(m.last[:0], dst...)
+	}
 	m.cond.Broadcast()
+}
+
+// Held reports frames of wrap-fill (held instead of silenced) and the number of
+// short Mix calls that needed it.
+func (m *Mixer) Held() (frames, shorts uint64) {
+	if m == nil {
+		return 0, 0
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.heldFrames, m.shortChunks
+}
+
+// fillShort completes a short Mix (n of len(dst) samples written) by repeating
+// audio rather than leaving zeros. Everything here is counted in frames: n is a
+// sample count, and mixing the two units writes past the end of dst on stereo.
+func (m *Mixer) fillShort(dst []int16, n int) {
+	ch := m.chans
+	if ch < 1 {
+		return
+	}
+	needF := len(dst) / ch
+	haveF := n / ch
+	fill := needF - haveF
+	if fill <= 0 {
+		return
+	}
+	// The frame to crossfade from: the last real sample pair before the seam.
+	var seam []int16
+	switch {
+	case haveF > 0 && haveF*ch <= len(dst):
+		seam = dst[(haveF-1)*ch : haveF*ch]
+	case len(m.last) == len(dst):
+		seam = m.last[(needF-1)*ch:]
+	}
+	var src []int16
+	switch {
+	case haveF >= fill:
+		// Natural continuation: repeat the tail we just wrote.
+		src = dst[(haveF-fill)*ch : haveF*ch]
+	case len(m.last) == len(dst):
+		// The queue was empty: repeat the previous chunk's tail.
+		src = m.last[(needF-fill)*ch:]
+	default:
+		return // nothing behind the first chunk: silence is all we have
+	}
+	copy(dst[n:], src)
+	// One millisecond of crossfade at the seam. It must start *from* the held
+	// sample and reach the wrap, not the other way round: starting at the wrap
+	// leaves the same step the fade was meant to remove (measured: 0.105 where a
+	// 440 Hz sine allows 0.014).
+	if len(seam) == ch && fill >= 2 {
+		cf := m.rate / 1000
+		if cf > fill {
+			cf = fill
+		}
+		for i := 0; i < cf; i++ {
+			a := float64(i) / float64(cf-1) // 0 = held sample, 1 = wrapped waveform
+			for c := 0; c < ch; c++ {
+				dst[(haveF+i)*ch+c] = int16((1-a)*float64(seam[c]) + a*float64(dst[(haveF+i)*ch+c]))
+			}
+		}
+	}
+	m.heldFrames += uint64(fill)
+	m.shortChunks++
 }
 
 func resample(in []int16, nframes, inCh, inRate, outRate, outCh int) []int16 {
