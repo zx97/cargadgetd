@@ -547,6 +547,32 @@ audio: 2s idle — focus released, the car keeps its own volume
 While the tone plays, the unit's volume control should act on the AA stream; as
 soon as it stops, it must go back to the unit's own source.
 
+### A page that will not be answered must be cut short
+
+With two paired units and neither in the car, an attempt spends one page per unit
+before it can say "car absent". BlueZ's page lasts as long as the controller's
+page timeout: **7.7 s** measured, twice.
+
+`Device1.Disconnect` cancels an in-flight page at once - a call that would have
+taken 7.7 s returned **2.03 s** after the Disconnect - so `Connect` now gives the
+unit a window and then asks BlueZ to stop. Only if nothing came up: a unit that
+answered inside the window keeps its fresh link.
+
+| page window | Device1.Connect | time to a verdict (2 paired units, both off) |
+|---|---|---|
+| none (`CARGADGETD_PAGE_TIMEOUT_MS=0`) | 8.6 s / 7.7 s | 24 s |
+| 5 s (default) | 5.01 s | **18.2 s** |
+| 2 s | 2.01 s | **12.2 s** |
+
+`CARGADGETD_PAGE_TIMEOUT_MS` sets the window. It is a knob because a head unit
+that answers a page slowly would need it raised, and only the car can say; five
+seconds is below what BlueZ takes and far above the fraction of a second a unit
+in page-scan range needs.
+
+Lowering the controller's own page timeout (`HCISETPAGETO`) was tried first and
+refused by the kernel on this phone: `ioctl: inappropriate ioctl for device`.
+Cancelling from D-Bus needs no privileges and is what the daemon does.
+
 ### Only plausible units are dialled
 
 A paired headset is audio/video, exactly like a car kit, so the class rule alone

@@ -432,7 +432,7 @@ func hardLinkFailure(err error) bool {
 		return false
 	}
 	s := strings.ToLower(err.Error())
-	for _, k := range []string{"page-timeout", "page timeout", "not-powered", "not powered", "unreachable"} {
+	for _, k := range []string{"page-timeout", "page timeout", "page cancelled", "not-powered", "not powered", "unreachable"} {
 		if strings.Contains(s, k) {
 			return true
 		}

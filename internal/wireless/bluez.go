@@ -6,9 +6,12 @@ package wireless
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -271,12 +274,85 @@ func (d *Device) Connect(ctx context.Context) error {
 	}
 	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	err = conn.Object(bluezService, d.Path).
-		CallWithContext(cctx, "org.bluez.Device1.Connect", 0).Err
+	done := make(chan error, 1)
+	go func() {
+		done <- conn.Object(bluezService, d.Path).
+			CallWithContext(cctx, "org.bluez.Device1.Connect", 0).Err
+	}()
+	page := pageWindow()
+	if page <= 0 {
+		return d.answer(cctx, done)
+	}
+	select {
+	case err := <-done:
+		if cctx.Err() == context.DeadlineExceeded {
+			return fmt.Errorf("bluez: connect %s did not answer within 20s", d.Address)
+		}
+		return err
+	case <-time.After(page):
+	}
+	// The unit has not answered within the page window. BlueZ's page lasts as
+	// long as the controller's page timeout (7.7 s measured), and
+	// Device1.Disconnect cancels it at once: a call that would have taken 7.7 s
+	// returned 2.03 s after the Disconnect. Asking BlueZ to stop is what lets the
+	// next candidate have the controller, and the next attempt start sooner.
+	//
+	// Only when nothing came up: a unit that answered inside the window must not
+	// have its fresh link torn down.
+	if connected, cerr := d.connected(conn); cerr == nil && connected {
+		return d.answer(cctx, done)
+	}
+	_ = conn.Object(bluezService, d.Path).Call("org.bluez.Device1.Disconnect", 0).Err
+	err = d.answer(cctx, done)
+	if err == nil {
+		err = errPageCancelled
+	}
+	return fmt.Errorf("%w after %s", errPageCancelled, page)
+}
+
+// answer waits for the Connect reply, turning the 20 s deadline into a word.
+func (d *Device) answer(cctx context.Context, done <-chan error) error {
+	err := <-done
 	if cctx.Err() == context.DeadlineExceeded {
 		return fmt.Errorf("bluez: connect %s did not answer within 20s", d.Address)
 	}
 	return err
+}
+
+// connected reads Device1.Connected once.
+func (d *Device) connected(conn *dbus.Conn) (bool, error) {
+	var v dbus.Variant
+	if err := conn.Object(bluezService, d.Path).
+		Call("org.freedesktop.DBus.Properties.Get", 0, bluezDeviceIface, "Connected").
+		Store(&v); err != nil {
+		return false, err
+	}
+	b, _ := v.Value().(bool)
+	return b, nil
+}
+
+// errPageCancelled says the unit did not answer our page within the window. It
+// is its own error so the caller can skip the grace period: a link that never
+// started is not about to come up.
+var errPageCancelled = errors.New("page cancelled: no answer")
+
+// pageWindow is how long a page may last before it is cancelled.
+// CARGADGETD_PAGE_TIMEOUT_MS overrides it (0 = never cancel, wait for BlueZ).
+//
+// Five seconds is below the 7.7 s BlueZ takes on this controller and far above
+// the fraction of a second a unit in page-scan range needs; it is a knob rather
+// than a constant because a head unit that answers a page slowly would need it
+// raised, and only the car can say.
+func pageWindow() time.Duration {
+	v := strings.TrimSpace(os.Getenv("CARGADGETD_PAGE_TIMEOUT_MS"))
+	if v == "" {
+		return 5 * time.Second
+	}
+	ms, err := strconv.Atoi(v)
+	if err != nil || ms < 0 {
+		return 5 * time.Second
+	}
+	return time.Duration(ms) * time.Millisecond
 }
 
 // AdapterSetup powers the adapter, disables the discoverable/pairable timeouts
