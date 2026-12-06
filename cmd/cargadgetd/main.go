@@ -1355,7 +1355,11 @@ func newPCMDumper(tag string) *pcmDumper {
 	// Five minutes of stereo 48 kHz. The tone is started by hand long after the
 	// audio channel opens, so a short window measured the wrong part of the
 	// session and reported "0.1 s of tone in 15 s" while the buffer was fine.
-	return &pcmDumper{f: f, left: 48000 * 2 * 300, tag: tag}
+	//
+	// The budget is in BYTES: write() compares it against len(PCM16LE(buf)), and
+	// with a sample count it ran out after 150 s instead of 300, which is why the
+	// dump of a three-hour drive stopped at 17:22 (measured 2026-12-06).
+	return &pcmDumper{f: f, left: 48000 * 2 * 2 * 300, tag: tag}
 }
 
 func (d *pcmDumper) write(pcm []int16, ch, rate int) {
