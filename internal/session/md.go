@@ -208,6 +208,10 @@ type MD struct {
 	// head unit, and a device that grabs it back is exactly what must not happen.
 	// Only a new play in one of our apps (ensureAudio) may ask again.
 	audioFocusLost atomic.Bool
+	// duckPending/upgradePending tell a refusal of our own request apart from the
+	// unit taking the audio away. Both are cleared by the answer.
+	duckPending    atomic.Bool
+	upgradePending atomic.Bool
 
 	audioUnderflowN atomic.Uint64
 	// failErr keeps the reason fail() was called, so the reader can report it
@@ -1057,11 +1061,24 @@ func (m *MD) handle(channel uint8, flags uint8, payload []byte) error {
 		granted := AudioFocusGrantedState(state)
 		m.log.Printf("audio focus response body=%x state=%d granted=%v", body, state, granted)
 		m.capturef("AUDIO_FOCUS", "granted=%v body=%x", granted, body)
-		if granted {
+		// A state of 4 (LOSS_TRANSIENT_CAN_DUCK) is an answer to our own
+		// MAY_DUCK request: "play, and I will be the one who ducks". It is not
+		// the unit taking the audio away.
+		if !granted && m.duckPending.Swap(false) && state == AudioFocusStateLossTransientDuck {
+			granted = true
+			m.log.Printf("audio focus granted ducked (state=%d)", state)
+		}
+		switch {
+		case granted:
 			m.audioFocusGrant.Store(true)
 			m.audioFocusLost.Store(false)
 			m.audioFocusOnce.Do(func() { close(m.audioFocusOK) })
-		} else {
+		case m.upgradePending.Swap(false):
+			// We asked to take the unit's source over and it refused. That is not
+			// a loss: we are still ducked over that source and still allowed to
+			// play. Treating it as a loss silenced the music mid-stream.
+			m.log.Printf("audio focus upgrade refused — staying ducked over the unit's own source")
+		default:
 			m.audioFocusGrant.Store(false)
 			m.audioFocusLost.Store(true)
 			m.log.Printf("audio focus NOT granted — PCM must stop")
@@ -2097,6 +2114,15 @@ func (m *MD) VideoStreaming() bool { return m.videoStreaming.Load() }
 // decides what its volume knob controls for as long as the grant lasts, so a
 // guidance announcement must use its own type and hand the focus back.
 func (m *MD) SendAudioFocusRequest(typ int) error {
+	return m.sendAudioFocus(typ, typ == AudioFocusReqGainTransientDuck, false)
+}
+
+// sendAudioFocus sends one request and records what its answer will mean. The
+// answer arrives later, on the reader goroutine, so the flags live until then;
+// a new request supersedes any stale one.
+func (m *MD) sendAudioFocus(typ int, duck, upgrade bool) error {
+	m.duckPending.Store(duck)
+	m.upgradePending.Store(upgrade)
 	m.log.Printf("audio focus request type=%d", typ)
 	return m.sendEnc(0, 0, MsgAudioFocusRequest, []byte{0x08, byte(typ)})
 }
@@ -2134,6 +2160,22 @@ func (m *MD) ReleaseAudioFocus() error {
 //	RequestGuidanceFocus() -> play the announcement -> RestoreMediaFocus()
 func (m *MD) RequestGuidanceFocus() error {
 	return m.SendAudioFocusRequest(AudioFocusReqGainTransient)
+}
+
+// RequestDuckFocus asks the unit to keep its own source and lower it while we
+// speak, instead of switching to us. This is what a navigation prompt wants: on
+// a VW MIB3 a plain GAIN took the whole source, so the driver's MP3 stopped
+// every time the maps app announced something and the unit could not stay on its
+// own source at all.
+func (m *MD) RequestDuckFocus() error {
+	return m.sendAudioFocus(AudioFocusReqGainTransientDuck, true, false)
+}
+
+// UpgradeToGain turns a ducked focus into a full one, for sound that turns out
+// to be music rather than an announcement. A refusal is not a loss: the caller
+// keeps playing ducked (see the response handler).
+func (m *MD) UpgradeToGain() error {
+	return m.sendAudioFocus(AudioFocusReqGain, false, true)
 }
 
 // RestoreMediaFocus gives the unit's volume control back to the music stream.

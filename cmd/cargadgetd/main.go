@@ -620,6 +620,17 @@ func runSession(md *session.MD, autoAV, usbPace bool, onReady func()) {
 		// silentFrames counts video ticks with an empty mixer, to release the
 		// audio focus once the shell has nothing left to play.
 		silentFrames := 0
+		// loudSince is when real sound started, and audioDucked says the focus we
+		// hold is the MAY_DUCK one: right for an announcement, wrong for music, so
+		// it is upgraded after a few seconds (see the ticker below). A wall-clock
+		// timestamp, not a tick count: the ticker can be late, and a count made the
+		// upgrade fire after eleven seconds instead of four (measured 2026-12-06).
+		var loudSince time.Time
+		audioDucked := false
+		// focusAskedAt throttles focus requests: the producer calls play every
+		// 10-20 ms and a grant takes tens of milliseconds, so without it one burst
+		// sent four requests (measured on the phone, 2026-12-06).
+		var focusAskedAt time.Time
 		var audioOpened atomic.Bool
 		var audioOpenMu sync.Mutex
 		var videoTS atomic.Uint64
@@ -698,11 +709,19 @@ func runSession(md *session.MD, autoAV, usbPace bool, onReady func()) {
 				// (the driver picked another source). A play inside one of our
 				// apps is the only event allowed to ask for it again.
 				if !md.AudioFocusGranted() {
-					log.Printf("audio: an app is playing again — asking the unit for the audio")
-					if err := md.RequestAudioFocus(); err != nil {
+					if time.Since(focusAskedAt) < time.Second {
+						return
+					}
+					focusAskedAt = time.Now()
+					// Duck, do not take: the driver may be listening to the unit's
+					// own source (the van's MP3s), and a plain GAIN switched that
+					// source off for every navigation prompt.
+					log.Printf("audio: an app is playing again — asking the unit to duck its own source")
+					if err := md.RequestDuckFocus(); err != nil {
 						log.Printf("audio: focus request: %v", err)
 						return
 					}
+					audioDucked = true
 					pcmMu.Lock()
 					audioTSInit = false
 					pcmMu.Unlock()
@@ -780,6 +799,12 @@ func runSession(md *session.MD, autoAV, usbPace bool, onReady func()) {
 					}
 					if audioSilent.Load() {
 						silentFrames++
+						// Only a real gap rearms the music timer: the loopback's 20 ms
+						// chunks give the 33 ms ticker the odd silent one, and resetting
+						// on each pushed the upgrade from four seconds to eleven.
+						if silentFrames > 15 {
+							loudSince = time.Time{}
+						}
 						// ~2s of real silence: hand the volume control back.
 						if silentFrames == 60 && md.AudioFocusGranted() {
 							if err := md.ReleaseAudioFocus(); err != nil {
@@ -790,6 +815,20 @@ func runSession(md *session.MD, autoAV, usbPace bool, onReady func()) {
 						}
 					} else {
 						silentFrames = 0
+						if loudSince.IsZero() {
+							loudSince = time.Now()
+						}
+						// 4 s of continuous sound is music, not a prompt: ask for
+						// the unit's source. If it refuses we stay ducked, which is
+						// what the refusal handler in the session layer means.
+						if time.Since(loudSince) > 4*time.Second && audioDucked {
+							log.Printf("audio: 4s of sound — asking for the unit's source")
+							if err := md.UpgradeToGain(); err != nil {
+								log.Printf("audio: focus upgrade: %v", err)
+							} else {
+								audioDucked = false
+							}
+						}
 					}
 					// Deliberately no focus re-request here: if the unit took it
 					// back, the driver chose another source on it. Only a play
