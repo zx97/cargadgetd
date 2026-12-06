@@ -496,6 +496,15 @@ steps that the waveform cannot produce, from a capture file. It is the number to
 quote in a bug report: "136 steps of 0.24 in 12 s" is a defect, "0 steps, worst
 0.014" is clean audio.
 
+**Bench etiquette, learned the hard way.** The phone is a phone: a tone that
+plays on its default sink comes out of its speaker until the loopback adopts the
+stream, and at 00:15 that is a phone ringing on a bedside table. After 22:00 and
+before 08:00, play test audio into `sink.null` explicitly
+(`paplay --device=sink.null`) and mute the sinks first; the adoption path (a
+stream on the default sink) is a daytime test. Check `date +%H` before any test
+that can make a sound, and verify silence by reading `pactl list sinks` (Mute and
+Volume), never by playing something to see whether it is audible.
+
 ### What the phone really sends, through its own PulseAudio
 
 The desktop bench proves the sender; only the phone proves the producer. Same
