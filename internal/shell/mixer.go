@@ -1,6 +1,9 @@
 package shell
 
-import "sync"
+import (
+	"sync"
+	"time"
+)
 
 // Mixer queues plugin PCM into the USB output format.
 // Play is a FIFO: consecutive chunks from one stream are concatenated, not
@@ -25,6 +28,12 @@ type Mixer struct {
 	last        []int16
 	heldFrames  uint64
 	shortChunks uint64
+
+	// lastSound is when non-silent PCM was last queued. The music loopback also
+	// feeds silence, continuously, so "a plugin called Play" says nothing about
+	// whether there is anything to hear - and asking the head unit for the audio
+	// every time it does drags its source back to us every second.
+	lastSound time.Time
 }
 
 func NewMixer(rate, chans int) *Mixer {
@@ -94,6 +103,9 @@ func (m *Mixer) enqueue(pcm []int16, nframes, channels, rate int, block bool) {
 			m.mu.Unlock()
 			return
 		}
+	}
+	if !allZero(host) {
+		m.lastSound = time.Now()
 	}
 	m.pending = append(m.pending, host...)
 	if !block {
@@ -193,6 +205,28 @@ func (m *Mixer) Mix(dst []int16) {
 		m.last = append(m.last[:0], dst...)
 	}
 	m.cond.Broadcast()
+}
+
+// SoundWithin reports whether non-silent PCM reached the mixer in the last d.
+// Silence is excluded on purpose: a producer that keeps calling Play with zeros
+// must not be able to take the head unit's audio source.
+func (m *Mixer) SoundWithin(d time.Duration) bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return !m.lastSound.IsZero() && time.Since(m.lastSound) <= d
+}
+
+// allZero reports whether every sample is zero, without allocating.
+func allZero(s []int16) bool {
+	for _, v := range s {
+		if v != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // Held reports frames of wrap-fill (held instead of silenced) and the number of

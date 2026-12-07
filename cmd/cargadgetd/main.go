@@ -705,27 +705,11 @@ func runSession(md *session.MD, autoAV, usbPace bool, onReady func()) {
 			audioOpenMu.Lock()
 			defer audioOpenMu.Unlock()
 			if audioOpened.Load() {
-				// The channel is open but the unit may have taken the focus away
-				// (the driver picked another source). A play inside one of our
-				// apps is the only event allowed to ask for it again.
-				if !md.AudioFocusGranted() {
-					if time.Since(focusAskedAt) < time.Second {
-						return
-					}
-					focusAskedAt = time.Now()
-					// Duck, do not take: the driver may be listening to the unit's
-					// own source (the van's MP3s), and a plain GAIN switched that
-					// source off for every navigation prompt.
-					log.Printf("audio: an app is playing again — asking the unit to duck its own source")
-					if err := md.RequestDuckFocus(); err != nil {
-						log.Printf("audio: focus request: %v", err)
-						return
-					}
-					audioDucked = true
-					pcmMu.Lock()
-					audioTSInit = false
-					pcmMu.Unlock()
-				}
+				// Re-requesting the focus is the ticker's job now (see there): a
+				// play() says nothing about whether there is anything to hear, and
+				// the loopback feeds silence continuously. Asking here dragged the
+				// unit back to us about a second after the driver had chosen its
+				// own source.
 				return
 			}
 			if usbPace {
@@ -789,6 +773,30 @@ func runSession(md *session.MD, autoAV, usbPace bool, onReady func()) {
 					// silence flag only sendMix updates is a deadlock: the flag
 					// starts true and nothing would ever mix again (measured: no
 					// sound at all after this ticker was introduced).
+					// Ask for the audio only when there is something to hear. The
+					// music loopback pushes silence non-stop, so a request per play()
+					// took the unit's source back from the driver every second, which
+					// is exactly the "I pick Media and it jumps back to AA" symptom.
+					if !md.AudioFocusGranted() && ui.Mixer().SoundWithin(400*time.Millisecond) {
+						retry := time.Second
+						if md.AudioFocusLostByUnit() {
+							// The driver picked another source on the unit: ask again
+							// only for real sound, and not immediately.
+							retry = 5 * time.Second
+						}
+						if time.Since(focusAskedAt) >= retry {
+							focusAskedAt = time.Now()
+							log.Printf("audio: sound ready — asking the unit to duck its own source")
+							if err := md.RequestDuckFocus(); err != nil {
+								log.Printf("audio: focus request: %v", err)
+							} else {
+								audioDucked = true
+								pcmMu.Lock()
+								audioTSInit = false
+								pcmMu.Unlock()
+							}
+						}
+					}
 					if md.AudioFocusGranted() {
 						sendMix(1, videoTS.Load())
 						if !pcmFlowing.Swap(true) {

@@ -267,3 +267,28 @@ func TestMixerStopsHoldingWhenTheProducerIsGone(t *testing.T) {
 		t.Fatalf("held frames=%d shorts=%d, expected the hold before giving up", f, s)
 	}
 }
+
+// Silence is not sound. The music loopback feeds silence continuously, and a
+// focus request per play() took the head unit's source back from the driver
+// about a second after they had chosen it (measured in the van, 2026-12-06).
+func TestMixerSilenceIsNotSound(t *testing.T) {
+	m := NewMixer(48000, 2)
+	if m.SoundWithin(time.Second) {
+		t.Fatal("a fresh mixer reports sound")
+	}
+	m.Play(make([]int16, 2*480), 480, 2, 48000)
+	if m.SoundWithin(time.Second) {
+		t.Fatal("silence counts as sound: that is what stole the unit's source")
+	}
+	loud := make([]int16, 2*480)
+	for i := range loud {
+		loud[i] = 1000
+	}
+	m.Play(loud, 480, 2, 48000)
+	if !m.SoundWithin(time.Second) {
+		t.Fatal("real audio not reported")
+	}
+	if m.SoundWithin(0) {
+		t.Fatal("a zero window must report nothing")
+	}
+}
