@@ -928,6 +928,17 @@ func (m *MD) reader() error {
 	}
 }
 
+// protoInt1 reads the first varint field of a small message as a signed int.
+// The auth status is -3 when the unit rejects our certificate, and it arrives as
+// a ten-byte varint (08fdffffffffffffffff01).
+func protoInt1(b []byte) int64 {
+	if len(b) < 2 || b[0]&0x07 != 0 || b[0]>>3 != 1 {
+		return 0
+	}
+	v, _ := readVarint(b[1:])
+	return int64(v)
+}
+
 func (m *MD) handle(channel uint8, flags uint8, payload []byte) error {
 	if len(payload) < 2 {
 		return fmt.Errorf("short payload")
@@ -991,7 +1002,11 @@ func (m *MD) handle(channel uint8, flags uint8, payload []byte) error {
 		// request. Some units send this message themselves (the bench Melia does);
 		// the real protocol has the phone send it, which sendSDRRequest covers on
 		// TLS completion.
-		m.log.Printf("auth complete (from the unit)")
+		// Log the status: a unit that rejects the MD certificate answers this
+		// message with status -3 (body 08fdffffffffffffffff01) and then ignores the
+		// service discovery for ever. Without the status in this line, that looks
+		// exactly like a unit that simply went quiet.
+		m.log.Printf("auth complete (from the unit) status=%d body=%x", protoInt1(body), body)
 		return m.sendSDRRequest()
 
 	case MsgServiceDiscoveryResponse:
