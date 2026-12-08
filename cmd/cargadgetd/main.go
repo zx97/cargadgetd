@@ -635,6 +635,13 @@ func runSession(md *session.MD, autoAV, usbPace bool, onReady func()) {
 		var audioOpenMu sync.Mutex
 		var videoTS atomic.Uint64
 		mixBuf := make([]int16, chunkSamples*pcmChannels)
+		// drainBuf takes audio out of the mixer while the unit has been handed its
+		// own source back. Without it the mixer fills, PlayBlocking stalls the
+		// music loopback, the queue stays full of silence, SoundWithin never sees
+		// the player's audio and the focus is never asked for again: no sound for
+		// ever. Measured in the van on 2026-12-08, and it is the interaction
+		// between releasing the focus and a blocking producer.
+		drainBuf := make([]int16, len(mixBuf))
 		usbDump := newPCMDumper("sent")
 		defer usbDump.close()
 		// The sink has to stay ahead of real time. Sending exactly one 33ms chunk
@@ -796,6 +803,10 @@ func runSession(md *session.MD, autoAV, usbPace bool, onReady func()) {
 								pcmMu.Unlock()
 							}
 						}
+					}
+					if !md.AudioFocusGranted() {
+						// Keep the producer flowing; discard what nobody may play.
+						ui.Mixer().Mix(drainBuf)
 					}
 					if md.AudioFocusGranted() {
 						sendMix(1, videoTS.Load())
@@ -969,7 +980,13 @@ func runSession(md *session.MD, autoAV, usbPace bool, onReady func()) {
 					case <-md.Done():
 						return
 					case <-tick.C:
-						if !audioOpened.Load() || !md.AudioFocusGranted() {
+						if !audioOpened.Load() {
+							continue
+						}
+						if !md.AudioFocusGranted() {
+							// Same as the wireless ticker: keep the producer flowing
+							// instead of blocking it behind a queue nobody drains.
+							ui.Mixer().Mix(drainBuf)
 							continue
 						}
 						if until := pcmCoolUntil.Load(); until != 0 && time.Now().UnixNano() < until {
