@@ -138,6 +138,7 @@ type MD struct {
 	guideCfgIdx  int
 	guideReady   atomic.Bool
 	guideActive  atomic.Bool
+	guideStarted atomic.Bool
 	inputW       int
 	inputH       int
 	inputButtons []int
@@ -2076,6 +2077,7 @@ func (m *MD) handleGuideAudio(channel uint8, msgType uint16, body []byte) error 
 		// The unit can stop the guidance sink on its own; announcements keep
 		// flowing through the daemon and it may re-Start us later.
 		m.log.Printf("guidance MediaStopInd body=%x - announcements paused", body)
+		m.guideStarted.Store(false)
 		return nil
 	case AudioUnderflow:
 		n := m.audioUnderflowN.Add(1)
@@ -2117,12 +2119,40 @@ func (m *MD) OpenGuideAudio() error {
 	if err := m.await(wait, 5*time.Second, "guidance setup"); err != nil {
 		return fmt.Errorf("guidance setup: %w", err)
 	}
-	if err := m.sendEnc(ch, 0, MediaStartInd, mediaStartBody(m.guideCfgIdx)); err != nil {
-		return err
-	}
 	m.guideReady.Store(true)
-	m.log.Printf("guidance channel %d started (config_index=%d)", ch, m.guideCfgIdx)
+	m.log.Printf("guidance channel %d ready (config_index=%d) - streamed per announcement", ch, m.guideCfgIdx)
 	return nil
+}
+
+// StartGuideAudio sends the guidance stream's StartInd. It is idempotent and
+// called once a prompt has enough audio to survive the unit's start latency: a
+// unit that is told guidance is playing from session start may duck its own
+// source for the whole session.
+func (m *MD) StartGuideAudio() error {
+	ch := m.GuideChannel()
+	if ch == 0 || !m.guideReady.Load() {
+		return nil
+	}
+	if m.guideStarted.Swap(true) {
+		return nil
+	}
+	if err := m.sendEnc(ch, 0, MediaStartInd, mediaStartBody(m.guideCfgIdx)); err != nil {
+		m.guideStarted.Store(false)
+		return fmt.Errorf("guidance start: %w", err)
+	}
+	return nil
+}
+
+// StopGuideAudio closes the guidance stream, which is how the unit learns the
+// announcement is over.
+func (m *MD) StopGuideAudio() {
+	ch := m.GuideChannel()
+	if ch == 0 || !m.guideStarted.Swap(false) {
+		return
+	}
+	if err := m.sendEnc(ch, 0, MediaStopInd, nil); err != nil {
+		m.log.Printf("guidance stop: %v", err)
+	}
 }
 
 // SetGuideAudio says which channel the next PCM belongs to: true for an
@@ -2448,7 +2478,7 @@ func (m *MD) SendPCM(tsMicros uint64, pcm []byte) error {
 	// Announcements go to the guidance channel, music stays on the media channel:
 	// the unit mixes guidance over its own source, while media takes it over.
 	ch := m.AudioCh
-	if g := m.GuideChannel(); m.guideActive.Load() && m.guideReady.Load() && g != 0 {
+	if g := m.GuideChannel(); m.guideActive.Load() && m.guideStarted.Load() && g != 0 {
 		ch = g
 		pcm = m.guideFormat(pcm)
 	}

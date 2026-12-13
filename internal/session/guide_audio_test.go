@@ -87,14 +87,20 @@ func TestGuidanceChannelCarriesAnnouncements(t *testing.T) {
 	m := sdrGuide(t)
 	m.guideReady.Store(true)
 
+	// Before the stream is started the sink is open but idle: PCM would reach a
+	// unit that was never told to play it, so it stays on media.
+	m.SetGuideAudio(true)
 	stereo := make([]byte, 8) // two frames: L=1000 R=3000
 	for i := 0; i < 2; i++ {
 		binary.LittleEndian.PutUint16(stereo[4*i:], 1000)
 		binary.LittleEndian.PutUint16(stereo[4*i+2:], 3000)
 	}
-
-	m.SetGuideAudio(true)
-	msg := sendAndCapture(t, m, 1, stereo)
+	msg := sendAndCapture(t, m, 0, stereo)
+	if msg.channel != 5 {
+		t.Fatalf("PCM on channel %d before the guidance stream started", msg.channel)
+	}
+	m.guideStarted.Store(true)
+	msg = sendAndCapture(t, m, 1, stereo)
 	if msg.channel != 6 {
 		t.Fatalf("announcement on channel %d, want the guidance channel 6", msg.channel)
 	}

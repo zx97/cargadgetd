@@ -34,6 +34,17 @@ type pcmOut struct {
 	// focus is never asked for again.
 	drainBuf []int16
 
+	// The start of an announcement is the part that gets lost: the unit needs a
+	// lead of audio after its StartInd, and the focus round trip happens while
+	// the prompt is already sounding. hold stops the discard and collects the
+	// newest second; pending carries it to the guidance stream once focus
+	// arrives.
+	hold    bool
+	pending []int16
+	frames  int // frames per tick
+	lead    int // frames held before the guidance stream starts
+	maxHold int // frames kept at most
+
 	// Focus policy state, owned by focusTick (see there).
 	silent       bool
 	silentFrames int
@@ -57,6 +68,11 @@ func newPCMOut(md *session.MD, ui *shell.Shell, usb, want bool, tick time.Durati
 		silent:   true,
 		drainBuf: make([]int16, len(buf)),
 		kick:     make(chan struct{}, 1),
+		frames:   len(buf) / channels,
+		// 200 ms of lead, one second kept: the same shape carfish-lib settled on
+		// for a real unit (kGuidancePrimeMs / kGuidanceMaxQueuedMs).
+		lead:    rate / 5,
+		maxHold: rate,
 	}
 }
 
@@ -129,6 +145,19 @@ func (p *pcmOut) send(chunks int, baseTS uint64) {
 		log.Printf("audio clock sync: audioTS=%d (video ts)", p.ts)
 	}
 	step := uint64(p.tick / time.Microsecond)
+	// The held prompt goes first. Its first sample reaches the unit as soon as
+	// the lead is there, before any live chunk of the same prompt.
+	if p.hold {
+		if len(p.pending) < p.lead*p.channels {
+			// Still collecting the lead. Keep taking audio out of the mixer,
+			// otherwise PlayBlocking stalls the loopback and the prompt stops
+			// growing.
+			p.ui.Mixer().Mix(p.buf)
+			p.pending = append(p.pending, p.buf...)
+			return
+		}
+		p.flushPrompt(step)
+	}
 	for i := 0; i < chunks; i++ {
 		if p.usb && p.md.AudioInFlight() >= int(session.MaxUSBAudioInFlight) {
 			return
@@ -147,13 +176,66 @@ func (p *pcmOut) send(chunks int, baseTS uint64) {
 	}
 }
 
+// holdPrompt drains the mixer without losing the audio: it is what an
+// announcement sounds into while the unit decides on the focus request.
+func (p *pcmOut) holdPrompt() {
+	p.ui.Mixer().Mix(p.drainBuf)
+	if p.md.GuideChannel() == 0 {
+		p.pending = p.pending[:0]
+		return
+	}
+	keep := p.maxHold * p.channels
+	if over := len(p.pending) + len(p.drainBuf) - keep; over > 0 && over <= len(p.pending) {
+		over -= over % p.channels
+		p.pending = append(p.pending[:0], p.pending[over:]...)
+	}
+	p.pending = append(p.pending, p.drainBuf...)
+}
+
+// flushPrompt starts the guidance stream and sends everything held, one tick at
+// a time, so the unit sees a continuous stream from the first sample. Called
+// with p.mu held.
+func (p *pcmOut) flushPrompt(step uint64) {
+	if len(p.pending) == 0 {
+		return
+	}
+	if err := p.md.StartGuideAudio(); err != nil {
+		log.Printf("audio: %v - dropping %dms of announcement", err, len(p.pending)*1000/(p.channels*p.rate))
+		p.pending = p.pending[:0]
+		p.hold = false
+		return
+	}
+	for len(p.pending) > 0 {
+		n := p.frames * p.channels
+		if n > len(p.pending) {
+			n = len(p.pending)
+		}
+		chunk := p.pending[:n]
+		p.ts += step
+		p.dump.write(chunk, p.channels, p.rate)
+		if err := p.md.SendPCM(p.ts, shell.PCM16LE(chunk)); err != nil {
+			if !errors.Is(err, session.ErrNoAudioCredit) {
+				log.Printf("send pcm: %v", err)
+			}
+			break
+		}
+		p.pending = p.pending[n:]
+	}
+	p.pending = p.pending[:0]
+	p.hold = false
+}
+
 func (p *pcmOut) withVideo(ts uint64) {
 	if p.usb {
 		return
 	}
 	p.focusTick()
 	if !p.md.AudioFocusGranted() {
-		p.ui.Mixer().Mix(p.drainBuf)
+		if p.hold {
+			p.holdPrompt()
+		} else {
+			p.ui.Mixer().Mix(p.drainBuf)
+		}
 	} else {
 		p.send(1, ts)
 	}
@@ -193,6 +275,10 @@ func (p *pcmOut) focusTick() {
 			return
 		}
 		p.ducked = true
+		// Only a unit with a guidance sink needs the hold: it is the start of an
+		// announcement that the stream's lead protects. Without one, holding
+		// would just delay the same audio on the media channel.
+		p.hold = p.md.GuideChannel() != 0
 		p.md.SetGuideAudio(true)
 		p.mu.Lock()
 		p.tsInit = false
@@ -200,16 +286,24 @@ func (p *pcmOut) focusTick() {
 		return
 	}
 	if p.silent {
+		// A prompt shorter than the lead would otherwise wait for audio that
+		// never comes: send what is held before handing the focus back.
+		if p.hold {
+			p.mu.Lock()
+			p.flushPrompt(uint64(p.tick / time.Microsecond))
+			p.mu.Unlock()
+		}
 		p.silentFrames++
 		if p.silentFrames > 15 {
 			p.loudSince = time.Time{}
 		}
 		if p.silentFrames == 60 {
 			p.silentFrames = 0
+			p.md.StopGuideAudio()
 			if err := p.md.ReleaseAudioFocus(); err != nil {
 				log.Printf("audio: focus release: %v", err)
 			} else {
-				log.Printf("audio: 2s idle - focus released, the car keeps its own source")
+				log.Printf("audio: 2s idle - focus released, guidance stream closed, the car keeps its own source")
 			}
 		}
 		return
@@ -224,6 +318,9 @@ func (p *pcmOut) focusTick() {
 	// music: move to the media channel and ask for the source.
 	if p.ducked && time.Since(p.loudSince) > 8*time.Second {
 		log.Printf("audio: 8s of sound - music on the media channel, asking for the unit's source")
+		p.hold = false
+		p.pending = p.pending[:0]
+		p.md.StopGuideAudio()
 		p.md.SetGuideAudio(false)
 		if err := p.md.UpgradeToGain(); err != nil {
 			log.Printf("audio: focus upgrade: %v", err)
@@ -256,7 +353,15 @@ func (p *pcmOut) startUSB() {
 				return
 			case <-tick.C:
 				p.focusTick()
-				if !p.opened.Load() || !p.md.AudioFocusGranted() {
+				if !p.opened.Load() {
+					continue
+				}
+				if !p.md.AudioFocusGranted() {
+					if p.hold {
+						p.holdPrompt()
+					} else {
+						p.ui.Mixer().Mix(p.drainBuf)
+					}
 					continue
 				}
 				if until := p.coolUntil.Load(); until != 0 && time.Now().UnixNano() < until {

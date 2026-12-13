@@ -25,6 +25,10 @@ func mustProto(m proto.Message) []byte {
 	return b
 }
 
+// chanGuidance is the channel the test head unit advertises its navigation
+// voice on, next to the media sink on ChanAudio.
+const chanGuidance uint8 = 5
+
 // Peer speaks the HU side of AA over an io.ReadWriter.
 type Peer struct {
 	rw  io.ReadWriter
@@ -34,6 +38,9 @@ type Peer struct {
 	videoFrames int
 	audioFrames int
 	touchesSent int
+	// guideEvents records what arrived on the guidance channel, in order, so a
+	// test can check the stream is set up before data and closed at the end.
+	guideEvents []string
 	// SkipVideoAck, when set, receives video but does not MediaAck (n-ACK stall).
 	SkipVideoAck atomic.Bool
 
@@ -54,6 +61,14 @@ func (p *Peer) Frames() (video, audio int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.videoFrames, p.audioFrames
+}
+
+// GuideEvents returns the guidance channel's traffic in arrival order:
+// "start", "data", "stop".
+func (p *Peer) GuideEvents() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]string(nil), p.guideEvents...)
 }
 
 // Touches returns how many touches this peer has sent.
@@ -250,6 +265,8 @@ func (p *Peer) onChannel(ch uint8, msgType uint16, body, full []byte) error {
 			p.videoFrames++
 		} else if ch == session.ChanAudio {
 			p.audioFrames++
+		} else if ch == chanGuidance {
+			p.guideEvents = append(p.guideEvents, "data")
 		}
 		p.mu.Unlock()
 		if ch == session.ChanVideo && p.SkipVideoAck.Load() {
@@ -258,11 +275,25 @@ func (p *Peer) onChannel(ch uint8, msgType uint16, body, full []byte) error {
 		return p.SendMediaAck(ch)
 
 	case session.InputHandshakeRequest:
+		// 0x8002 is channel-specific: input handshake on the touch channel,
+		// MEDIA_STOP on a media sink.
+		if ch == chanGuidance {
+			p.mu.Lock()
+			p.guideEvents = append(p.guideEvents, "stop")
+			p.mu.Unlock()
+			return nil
+		}
 		resp := frame.PutU16(nil, session.InputHandshakeResponse)
 		return p.enqueue(ch, frame.FlagBulk|frame.FlagEncrypted, resp)
 
 	case session.MediaStartInd:
+		if ch == chanGuidance {
+			p.mu.Lock()
+			p.guideEvents = append(p.guideEvents, "start")
+			p.mu.Unlock()
+		}
 		return nil
+
 	}
 	return nil
 }
@@ -306,7 +337,16 @@ func buildTestSDR() []byte {
 	out = append(out, channelMsg(session.ChanVideo, videoChannel())...)
 	out = append(out, channelMsg(session.ChanInput, inputChannel())...)
 	out = append(out, channelMsg(session.ChanAudio, audioChannel())...)
+	out = append(out, channelMsg(chanGuidance, guidanceChannel())...)
 	return out
+}
+
+// guidanceChannel advertises a 48 kHz mono navigation voice sink.
+func guidanceChannel() []byte {
+	ac := []byte{0x08, 0x80, 0xbb, 0x01, 0x10, 16, 0x18, 1} // 48000, 16bit, mono
+	mc := []byte{0x08, 1, 0x10, 1}                          // Audio + Guidance (1)
+	mc = append(mc, encodeKV(3, ac)...)
+	return encodeKV(3, mc)
 }
 
 func channelMsg(id uint8, specific []byte) []byte {
@@ -343,7 +383,7 @@ func inputChannel() []byte {
 
 func audioChannel() []byte {
 	ac := []byte{0x08, 0x80, 0xbb, 0x01, 0x10, 16, 0x18, 2} // 48000, 16bit, stereo approx
-	mc := []byte{0x08, 1, 0x10, 1}                          // Audio + Media
+	mc := []byte{0x08, 1, 0x10, 3}                          // Audio + Media (3)
 	mc = append(mc, encodeKV(3, ac)...)
 	return encodeKV(3, mc)
 }
