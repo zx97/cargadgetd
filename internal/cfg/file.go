@@ -37,6 +37,7 @@ type fileVideo struct {
 	ConfigIndex *int    `yaml:"config_index"`
 	FrameMs     *int    `yaml:"frame_ms"`
 	Live        *bool   `yaml:"live"`
+	FrameBytes  *int    `yaml:"frame_bytes"`
 }
 
 type fileAudio struct {
@@ -142,6 +143,9 @@ func (f fileConfig) merge(dst *Config) {
 		}
 		if v.Live != nil {
 			dst.Video.Live = *v.Live
+		}
+		if v.FrameBytes != nil {
+			dst.Video.FrameBytes = *v.FrameBytes
 		}
 	}
 	if f.Audio != nil {
@@ -254,6 +258,7 @@ type outVideo struct {
 	ConfigIndex int    `yaml:"config_index"`
 	FrameMs     int    `yaml:"frame_ms"`
 	Live        bool   `yaml:"live"`
+	FrameBytes  int    `yaml:"frame_bytes"`
 }
 
 type outAudio struct {
@@ -312,6 +317,7 @@ func encodeYAML(c *Config) ([]byte, error) {
 			ConfigIndex: c.Video.ConfigIndex,
 			FrameMs:     c.Video.FrameMs,
 			Live:        c.Video.Live,
+			FrameBytes:  c.Video.FrameBytes,
 		},
 		Audio: outAudio{
 			Enabled:     c.Audio.Enabled,

@@ -32,22 +32,32 @@ func openCodec(w, h, fps, bps int, want string) (codec, error) {
 const (
 	minBps     = 250_000
 	crispFloor = 1_500_000
-	// frameBudget is the CBR target per frame. ~6KB (the old 1.5 Mbps cap
-	// at 30fps) smeared map lines and type. ~20KB (4.8 Mbps at 30fps) keeps
-	// that detail. A 720p hardware IDR at 1.5 Mbps was ~31KB, about 5× the
-	// old frame, so this lands a typical IDR near 100KB. A larger picture is
-	// still sent: USB fragments it, and reopening the encoder to shrink it
+	// defaultFrameBudget is the CBR target per frame in bytes: ~20KB (4.8 Mbps
+	// at 30fps). A 720p hardware IDR at 1.5 Mbps was ~31KB, about 5x an
+	// ordinary frame, so this lands a typical IDR near 100KB. A larger picture
+	// is still sent: USB fragments it, and reopening the encoder to shrink it
 	// killed Codec2. Software x264 stays CQP and ignores this.
-	frameBudget = 20_000
+	// Video.FrameBytes overrides it: a VW MIB3 over a phone hotspot answered
+	// "send h264: send timeout" at this rate and held sessions at 6000.
+	defaultFrameBudget = 20_000
 )
 
 func hwBitrate(w, h, fps, hintKBPS int) int {
+	return hwBitrateFrameBudget(w, h, fps, hintKBPS, 0)
+}
+
+// hwBitrateFrameBudget is hwBitrate with an explicit per-frame budget: 0 keeps
+// defaultFrameBudget.
+func hwBitrateFrameBudget(w, h, fps, hintKBPS, budget int) int {
 	_ = w
 	_ = h
 	if fps < 1 {
 		fps = 30
 	}
-	bps := frameBudget * 8 * fps
+	if budget <= 0 {
+		budget = defaultFrameBudget
+	}
+	bps := budget * 8 * fps
 	if bps < crispFloor {
 		bps = crispFloor
 	}

@@ -62,6 +62,8 @@ type Options struct {
 	Paint   func(*image.RGBA, time.Time)
 	// Encoder is "droidmedia" (Sailfish HAL), "software" (x264), or "software-fast".
 	Encoder string
+	// FrameBytes is the CBR target per frame; 0 keeps the library default.
+	FrameBytes int
 }
 
 // New creates a baseline / zerolatency encoder at opts.Width×opts.Height.
@@ -84,7 +86,7 @@ func New(opts Options) (*Renderer, error) {
 		h:       opts.Height,
 		fps:     opts.FPS,
 		bitrate: opts.Bitrate,
-		bps:     hwBitrate(opts.Width, opts.Height, opts.FPS, opts.Bitrate),
+		bps:     hwBitrateFrameBudget(opts.Width, opts.Height, opts.FPS, opts.Bitrate, opts.FrameBytes),
 		paint:   opts.Paint,
 		want:    opts.Encoder,
 	}

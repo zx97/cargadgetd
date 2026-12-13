@@ -88,6 +88,7 @@ audio:
 video:
   frame_ms: 0
   live: false
+  frame_bytes: 6000
 usb:
   media_gap_ms: 0
 shell:
@@ -117,6 +118,9 @@ shell:
 	}
 	if c.Video.Live {
 		t.Fatal("live: false must apply")
+	}
+	if c.Video.FrameBytes != 6000 {
+		t.Fatalf("frame_bytes: %d, want the link's per-frame budget", c.Video.FrameBytes)
 	}
 	if c.Video.Size != "auto" {
 		t.Fatalf("omitted size: %q", c.Video.Size)

@@ -377,7 +377,7 @@ func runSession(md *session.MD, usbPace bool) {
 		if !conf.Video.Live {
 			log.Printf("live video disabled (video.live=false)")
 		} else {
-			live, err := livevid.New(livevid.Options{Width: vw, Height: vh, FPS: fps, Bitrate: 400, Paint: paint, Encoder: conf.Video.Encoder})
+			live, err := livevid.New(livevid.Options{Width: vw, Height: vh, FPS: fps, Bitrate: 400, Paint: paint, Encoder: conf.Video.Encoder, FrameBytes: conf.Video.FrameBytes})
 			if err != nil {
 				log.Printf("livevid: %v", err)
 				return
@@ -642,13 +642,16 @@ func newPCMDumper(tag string) *pcmDumper {
 	if p == "" {
 		return nil
 	}
-	f, err := os.Create(p + "-" + tag + ".s16le")
+	// Debug build only: named after the session start so two sessions do not
+	// overwrite each other, and twenty minutes of stereo 48 kHz so one test fits.
+	name := p + "-" + tag + "-" + time.Now().Format("20060102-150405") + ".s16le"
+	f, err := os.Create(name)
 	if err != nil {
 		log.Printf("pcm dump %s: %v", tag, err)
 		return nil
 	}
 	log.Printf("pcm dump %s -> %s", tag, f.Name())
-	return &pcmDumper{f: f, left: 48000 * 2 * 2 * 2, tag: tag}
+	return &pcmDumper{f: f, left: 48000 * 2 * 2 * 1200, tag: tag}
 }
 
 func (d *pcmDumper) write(pcm []int16, ch, rate int) {

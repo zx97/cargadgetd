@@ -63,6 +63,11 @@ type Video struct {
 	FrameMs int
 	// Live enables the live RGBA encoder. false skips the encode loop.
 	Live bool
+	// FrameBytes is the CBR target per frame, in bytes: 20000 is ~4.8 Mbps at
+	// 30 fps. 0 keeps that default. Lower it for a link that cannot carry it -
+	// a phone hotspot to a VW MIB3 answered "send h264: send timeout" at 4.8
+	// Mbps and held minutes at 6000 (~1.44 Mbps).
+	FrameBytes int
 }
 
 type Audio struct {
