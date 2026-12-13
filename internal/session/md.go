@@ -112,21 +112,32 @@ type MD struct {
 	log *log.Logger
 	mu  sync.Mutex
 
-	VideoCh      uint8
-	InputCh      uint8
-	AudioCh      uint8
-	SensorCh     uint8
-	videoW       int
-	videoH       int
-	videoMW      int // total margin_width (both sides)
-	videoMH      int
-	videoCfgIdx  int // StartIndication config_index (matches video_configs[])
-	videoCfgs    []videoCfg
-	audioCfgs    []audioCfg
-	audioType    int
-	audioRate    int
-	audioChans   int
-	audioCfgIdx  int
+	VideoCh     uint8
+	InputCh     uint8
+	AudioCh     uint8
+	SensorCh    uint8
+	videoW      int
+	videoH      int
+	videoMW     int // total margin_width (both sides)
+	videoMH     int
+	videoCfgIdx int // StartIndication config_index (matches video_configs[])
+	videoCfgs   []videoCfg
+	audioCfgs   []audioCfg
+	audioType   int
+	audioRate   int
+	audioChans  int
+	audioCfgIdx int
+
+	// Guidance channel. A unit that advertises one (the VW MIB3 has ch5 media +
+	// ch6 guidance) gets announcements there, so they mix over whatever it is
+	// playing instead of dragging its source to Android Auto. AudioGuideCh stays 0
+	// on a unit that offers none, and everything keeps using the media channel.
+	audioGuideCh atomic.Uint32
+	guideRate    int
+	guideChans   int
+	guideCfgIdx  int
+	guideReady   atomic.Bool
+	guideActive  atomic.Bool
 	inputW       int
 	inputH       int
 	inputButtons []int
@@ -337,9 +348,8 @@ func (m *MD) mediaChannels() (video, audio uint8) {
 }
 
 func (m *MD) writeOut(msg outMsg) {
-	// Snapshot the audio channel: the SDR may still be parsing on the reader
-	// goroutine while the writer services pings/handshake frames.
-	_, audioCh := m.mediaChannels()
+	// isAudioCh reads the channel indexes atomically: the SDR may still be
+	// parsing while the writer services pings/handshake frames.
 	// USB media (incl. PCM) must use AIO+yield. Ctrl/pongs stay on the raw
 	// writer so a nested sync pong during media AIO can still land; switching
 	// pongs to AIO regressed video-only soaks (2026-08-12).
@@ -392,11 +402,11 @@ func (m *MD) writeOut(msg outMsg) {
 		m.fail(err)
 	} else if err != nil {
 		m.log.Printf("media tx error (drop): %v", err)
-		if m.usbBulk && msg.channel == audioCh && m.audioInFlight.Load() > 0 {
+		if m.usbBulk && m.isAudioCh(msg.channel) && m.audioInFlight.Load() > 0 {
 			m.audioInFlight.Add(-1)
 		}
 	}
-	if m.usbBulk && msg.channel == audioCh && err == nil {
+	if m.usbBulk && m.isAudioCh(msg.channel) && err == nil {
 		m.serviceCtrl()
 		// Brief gap after PCM so the HU can emit video MediaAck/pings on OUT
 		// before the next IN URB (TCP A/V is green; USB needs breathing room).
@@ -427,14 +437,14 @@ func (m *MD) logTX(channel, flags uint8, n int) {
 
 // writeMedia sends media, fragmenting so each AA frame is one TLS record.
 func (m *MD) writeMedia(msg outMsg) {
-	videoCh, audioCh := m.mediaChannels()
+	videoCh, _ := m.mediaChannels()
 	if msg.drop != nil && msg.drop.Load() {
 		if m.usbBulk && msg.channel == videoCh {
 			if m.videoInFlight.Load() > 0 {
 				m.videoInFlight.Add(-1)
 			}
 		}
-		if m.usbBulk && msg.channel == audioCh {
+		if m.usbBulk && m.isAudioCh(msg.channel) {
 			if m.audioInFlight.Load() > 0 {
 				m.audioInFlight.Add(-1)
 			}
@@ -505,7 +515,7 @@ func (m *MD) writeMedia(msg outMsg) {
 		if m.usbBulk && msg.channel == videoCh && m.videoInFlight.Load() > 0 {
 			m.videoInFlight.Add(-1)
 		}
-		if m.usbBulk && msg.channel == audioCh && m.audioInFlight.Load() > 0 {
+		if m.usbBulk && m.isAudioCh(msg.channel) && m.audioInFlight.Load() > 0 {
 			m.audioInFlight.Add(-1)
 		}
 	}
@@ -642,7 +652,7 @@ func (m *MD) enqueueAsync(channel, flags uint8, payload []byte) {
 	q := m.sendQ
 	if channel == 0 || channel == m.SensorCh {
 		q = m.ctrlQ
-	} else if channel == m.AudioCh {
+	} else if m.isAudioCh(channel) {
 		q = m.audioQ
 	}
 	select {
@@ -1065,6 +1075,8 @@ func (m *MD) handleChannel(channel uint8, flags uint8, msgType uint16, body, ful
 			}
 			return m.unhandled("audio", channel, msgType, body)
 		}
+	case m.GuideChannel():
+		return m.handleGuideAudio(channel, msgType, body)
 	default:
 		if m.logKnown("ch", channel, msgType, body) {
 			return nil
@@ -1372,8 +1384,17 @@ func (m *MD) parseSDR(body []byte) {
 	m.audioType = sink.Type
 	m.audioCfgs = sink.Cfgs
 	m.audioRate, m.audioChans, m.audioCfgIdx = ac.Rate, ac.Chans, aidx
+	if gs, ok := sinkByType(audioSinks, AudioTypeGuidance); ok && gs.Ch != 0 && gs.Ch != sink.Ch {
+		gc, gidx := selectAudioConfig(gs.Cfgs, -1)
+		m.guideRate, m.guideChans, m.guideCfgIdx = gc.Rate, gc.Chans, gidx
+		m.audioGuideCh.Store(uint32(gs.Ch))
+		m.log.Printf("SDR guidance channel=%d %dHz/%dch config_index=%d (announcements mix over the unit)",
+			gs.Ch, gc.Rate, gc.Chans, gidx)
+	}
 	for _, s := range audioSinks {
-		if s.Ch != 0 && s.Ch != m.AudioCh {
+		// The guidance sink is driven by us, so it must stay out of the side
+		// list: handleSide() would swallow its setup response and its ACKs.
+		if s.Ch != 0 && s.Ch != m.AudioCh && s.Ch != uint8(m.audioGuideCh.Load()) {
 			side = append(side, sideChannel{id: s.Ch, kind: "audio/" + audioTypeName(s.Type)})
 		}
 	}
@@ -2029,6 +2050,113 @@ func mediaStartBody(cfgIdx int) []byte {
 	return marshalProto(&aapb.MediaStartNotification{SessionId: &sessionID, ConfigurationIndex: &index})
 }
 
+// handleGuideAudio mirrors the media sink on the guidance channel. Its setup
+// response releases OpenGuideAudio and its ACKs release the shared USB PCM
+// credit, so they must not be swallowed as an unknown side channel.
+func (m *MD) handleGuideAudio(channel uint8, msgType uint16, body []byte) error {
+	switch msgType {
+	case MediaSetupResponse:
+		m.log.Printf("guidance setup ok body=%x", body)
+		m.signalWait(m.setupWait, channel)
+		return nil
+	case MediaAck:
+		if m.audioInFlight.Load() > 0 {
+			m.audioInFlight.Add(-1)
+		}
+		select {
+		case m.audioCredit <- struct{}{}:
+		default:
+		}
+		n := m.audioAckLogN.Add(1)
+		if n <= 3 || n%100 == 0 {
+			m.log.Printf("guidance MediaAck #%d (in_flight=%d)", n, m.audioInFlight.Load())
+		}
+		return nil
+	case MediaStopInd:
+		// The unit can stop the guidance sink on its own; announcements keep
+		// flowing through the daemon and it may re-Start us later.
+		m.log.Printf("guidance MediaStopInd body=%x - announcements paused", body)
+		return nil
+	case AudioUnderflow:
+		n := m.audioUnderflowN.Add(1)
+		if n <= 5 || n%25 == 0 {
+			m.log.Printf("guidance underflow #%d (only sent on announcements)", n)
+		}
+		return nil
+	}
+	if m.logKnown("guidance", channel, msgType, body) {
+		return nil
+	}
+	return m.unhandled("guidance", channel, msgType, body)
+}
+
+// GuideChannel is the unit's guidance sink channel, 0 when it advertises none.
+func (m *MD) GuideChannel() uint8 { return uint8(m.audioGuideCh.Load()) }
+
+// isAudioCh reports whether ch carries PCM: the media sink or the guidance sink.
+func (m *MD) isAudioCh(ch uint8) bool {
+	return ch != 0 && (ch == m.AudioCh || ch == m.GuideChannel())
+}
+
+// OpenGuideAudio opens the unit's guidance channel next to the media one, when
+// the unit advertises one. Separate channels are the point: an announcement must
+// reach the unit without stopping the music stream.
+func (m *MD) OpenGuideAudio() error {
+	ch := m.GuideChannel()
+	if ch == 0 || m.guideReady.Load() {
+		return nil
+	}
+	if err := m.openChannel(ch); err != nil {
+		return fmt.Errorf("guidance channel: %w", err)
+	}
+	wait := m.armWait(m.setupWait, ch)
+	pcm := int32(1)
+	if err := m.sendEnc(ch, 0, MediaSetupRequest, marshalProto(&aapb.MediaSetupRequest{CodecType: &pcm})); err != nil {
+		return err
+	}
+	if err := m.await(wait, 5*time.Second, "guidance setup"); err != nil {
+		return fmt.Errorf("guidance setup: %w", err)
+	}
+	if err := m.sendEnc(ch, 0, MediaStartInd, mediaStartBody(m.guideCfgIdx)); err != nil {
+		return err
+	}
+	m.guideReady.Store(true)
+	m.log.Printf("guidance channel %d started (config_index=%d)", ch, m.guideCfgIdx)
+	return nil
+}
+
+// SetGuideAudio says which channel the next PCM belongs to: true for an
+// announcement, false for music. A unit without a guidance channel ignores it.
+func (m *MD) SetGuideAudio(on bool) {
+	if !m.guideReady.Load() {
+		return
+	}
+	if m.guideActive.Swap(on) != on {
+		if on {
+			m.log.Printf("audio: announcements on the guidance channel (%d)", m.GuideChannel())
+		} else {
+			m.log.Printf("audio: music on the media channel (%d)", m.AudioCh)
+		}
+	}
+}
+
+// guideFormat adapts a media-format chunk to the guidance channel's layout.
+// Rates are not converted: on the units we have seen both are 48 kHz, and the
+// mono guidance sink only needs a downmix.
+func (m *MD) guideFormat(pcm []byte) []byte {
+	if m.guideChans == m.audioChans || m.guideChans != 1 || m.audioChans != 2 {
+		return pcm
+	}
+	n := len(pcm) / 4
+	out := make([]byte, n*2)
+	for i := 0; i < n; i++ {
+		l := int16(binary.LittleEndian.Uint16(pcm[4*i:]))
+		r := int16(binary.LittleEndian.Uint16(pcm[4*i+2:]))
+		binary.LittleEndian.PutUint16(out[2*i:], uint16(int16((int32(l)+int32(r))/2)))
+	}
+	return out
+}
+
 // sendAudioStart tells the HU to take PCM again after focus returns.
 // The reader calls this, so the enqueue must not wait on a media write.
 func (m *MD) sendAudioStart() {
@@ -2257,7 +2385,7 @@ func (m *MD) enqueueTimeout(channel, flags uint8, payload []byte, wait time.Dura
 	q := m.sendQ
 	if channel == 0 {
 		q = m.ctrlQ
-	} else if channel == m.AudioCh {
+	} else if m.isAudioCh(channel) {
 		q = m.audioQ
 	}
 	select {
@@ -2317,19 +2445,26 @@ func (m *MD) SendPCM(tsMicros uint64, pcm []byte) error {
 		}
 		m.audioInFlight.Add(1)
 	}
+	// Announcements go to the guidance channel, music stays on the media channel:
+	// the unit mixes guidance over its own source, while media takes it over.
+	ch := m.AudioCh
+	if g := m.GuideChannel(); m.guideActive.Load() && m.guideReady.Load() && g != 0 {
+		ch = g
+		pcm = m.guideFormat(pcm)
+	}
 	p := frame.PutU16(nil, MediaWithTimestamp)
 	p = frame.PutU64(p, tsMicros)
 	p = append(p, pcm...)
 	timeout := 500 * time.Millisecond
 	if m.usbBulk {
 		timeout = 1500 * time.Millisecond
-		err := m.enqueuePosted(m.AudioCh, frame.FlagBulk|frame.FlagEncrypted, p, timeout)
+		err := m.enqueuePosted(ch, frame.FlagBulk|frame.FlagEncrypted, p, timeout)
 		if err != nil && trackAck {
 			m.audioInFlight.Add(-1)
 		}
 		return err
 	}
-	return m.enqueueTimeout(m.AudioCh, frame.FlagBulk|frame.FlagEncrypted, p, timeout)
+	return m.enqueueTimeout(ch, frame.FlagBulk|frame.FlagEncrypted, p, timeout)
 }
 
 func headHex(b []byte, n int) []byte {

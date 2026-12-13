@@ -125,12 +125,16 @@ func TestSideChannelsAreOpenedForLogging(t *testing.T) {
 	if m.AudioCh != 4 {
 		t.Fatalf("audio channel %d, want the media sink", m.AudioCh)
 	}
+	// The guidance sink is driven, not merely opened for logging: it must stay
+	// out of the side list, whose handler would eat its setup response and ACKs.
+	if g := m.GuideChannel(); g != 5 {
+		t.Fatalf("guidance channel %d, want 5", g)
+	}
 	got := map[uint8]string{}
 	for _, s := range m.side {
 		got[s.id] = s.kind
 	}
 	want := map[uint8]string{
-		5:  "audio/guidance",
 		9:  "bluetooth",
 		10: "navigation",
 		11: "radio",

@@ -105,6 +105,12 @@ func (p *pcmOut) ensureOpen() {
 		return
 	}
 	p.opened.Store(true)
+	if err := p.md.OpenGuideAudio(); err != nil {
+		log.Printf("guidance channel: %v", err)
+	}
+	// Until proven otherwise, what follows is an announcement: it mixes over the
+	// unit's own source instead of taking it over.
+	p.md.SetGuideAudio(true)
 	p.mu.Lock()
 	p.tsInit = false
 	p.mu.Unlock()
@@ -187,6 +193,7 @@ func (p *pcmOut) focusTick() {
 			return
 		}
 		p.ducked = true
+		p.md.SetGuideAudio(true)
 		p.mu.Lock()
 		p.tsInit = false
 		p.mu.Unlock()
@@ -211,8 +218,13 @@ func (p *pcmOut) focusTick() {
 	if p.loudSince.IsZero() {
 		p.loudSince = time.Now()
 	}
-	if p.ducked && time.Since(p.loudSince) > 4*time.Second {
-		log.Printf("audio: 4s of sound - asking for the unit's source")
+	// Eight seconds, not four: a navigation announcement measured 2.3 to 4.4 s, and
+	// at four the daemon took the unit's source on an ordinary prompt while the
+	// unit had answered GAIN_TRANSIENT_GUIDANCE_ONLY. Past eight seconds it is
+	// music: move to the media channel and ask for the source.
+	if p.ducked && time.Since(p.loudSince) > 8*time.Second {
+		log.Printf("audio: 8s of sound - music on the media channel, asking for the unit's source")
+		p.md.SetGuideAudio(false)
 		if err := p.md.UpgradeToGain(); err != nil {
 			log.Printf("audio: focus upgrade: %v", err)
 		} else {
