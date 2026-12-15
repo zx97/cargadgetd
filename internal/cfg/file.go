@@ -76,6 +76,7 @@ type fileGPS struct {
 type fileMusic struct {
 	Loopback *bool   `yaml:"loopback"`
 	Sink     *string `yaml:"sink"`
+	A2DP     *bool   `yaml:"a2dp"`
 }
 
 func identityOr(v, fallback string) string {
@@ -204,6 +205,9 @@ func (f fileConfig) merge(dst *Config) {
 		if m.Sink != nil {
 			dst.Music.Sink = *m.Sink
 		}
+		if m.A2DP != nil {
+			dst.Music.A2DP = *m.A2DP
+		}
 	}
 	if f.Shell != nil {
 		if f.Shell.ID != nil {
@@ -297,6 +301,7 @@ type outApps struct {
 type outMusic struct {
 	Loopback bool   `yaml:"loopback"`
 	Sink     string `yaml:"sink"`
+	A2DP     bool   `yaml:"a2dp"`
 }
 
 func encodeYAML(c *Config) ([]byte, error) {
@@ -338,7 +343,7 @@ func encodeYAML(c *Config) ([]byte, error) {
 		Apps: outApps{
 			Strict: c.Apps.Strict,
 		},
-		Music: outMusic{Loopback: c.Music.Loopback, Sink: c.Music.Sink},
+		Music: outMusic{Loopback: c.Music.Loopback, Sink: c.Music.Sink, A2DP: c.Music.A2DP},
 	}
 	body, err := yaml.Marshal(&doc)
 	if err != nil {

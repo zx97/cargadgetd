@@ -536,3 +536,18 @@ func TestExpandPath(t *testing.T) {
 		t.Fatalf("tilde: %q", got)
 	}
 }
+
+func TestMusicA2DP(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "a2dp.yaml")
+	if err := os.WriteFile(p, []byte("music:\n  loopback: false\n  a2dp: true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c := Default()
+	if err := applyFile(c, p); err != nil {
+		t.Fatal(err)
+	}
+	if c.Music.Loopback || !c.Music.A2DP {
+		t.Fatalf("music %+v, want loopback off and a2dp on", c.Music)
+	}
+}

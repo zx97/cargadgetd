@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"image"
 	"image/color"
@@ -27,6 +28,7 @@ import (
 	aassl "github.com/cargadgetd/cargadgetd/internal/ssl"
 	"github.com/cargadgetd/cargadgetd/internal/usbcable"
 	"github.com/cargadgetd/cargadgetd/internal/usbgadget"
+	"github.com/cargadgetd/cargadgetd/internal/wpp"
 )
 
 // Set by release builds via -ldflags.
@@ -251,6 +253,29 @@ func main() {
 	}
 }
 
+// connectA2DP brings the head unit's Bluetooth audio profile up so the phone's
+// media goes over Bluetooth, and says whether PulseAudio saw the sink appear.
+func connectA2DP(peer string) {
+	if err := wpp.ConnectA2DP(context.Background(), peer); err != nil {
+		log.Printf("a2dp: %v", err)
+		return
+	}
+	log.Printf("a2dp: %s: bluetooth audio profile requested", peer)
+	time.Sleep(2 * time.Second)
+	out, err := exec.Command("pactl", "list", "short", "sinks").Output()
+	if err != nil {
+		log.Printf("a2dp: pactl: %v", err)
+		return
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.Contains(line, "bluez") {
+			log.Printf("a2dp: sink %s", strings.TrimSpace(line))
+			return
+		}
+	}
+	log.Printf("a2dp: no bluetooth sink appeared (%d bytes from pactl)", len(out))
+}
+
 func runSession(md *session.MD, usbPace bool) {
 	errCh := make(chan error, 1)
 	go func() { errCh <- md.Run() }()
@@ -266,6 +291,9 @@ func runSession(md *session.MD, usbPace bool) {
 		inW, inH := md.TouchSize()
 		log.Printf("session ready (SDR received) video=%d audio=%d input=%d sensor=%d size=%dx%d ui=%dx%d pad=%d,%d touch=%dx%d",
 			md.VideoCh, md.AudioCh, md.InputCh, md.SensorCh, vw, vh, cw, ch, ox, oy, inW, inH)
+		if conf := cfg.Get(); conf.Music.A2DP {
+			go connectA2DP(conf.Daemon.Peer)
+		}
 		if err := md.OpenVideo(); err != nil {
 			log.Printf("open video: %v", err)
 		}
