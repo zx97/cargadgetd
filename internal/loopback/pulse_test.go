@@ -310,6 +310,13 @@ func TestPlayersAwayIncludesCorked(t *testing.T) {
 	if got := playersAway([]sinkInput{{ID: "2", Sink: "0", Group: "event"}}, sinks, "sink.null"); len(got) != 0 {
 		t.Fatalf("event: %+v", got)
 	}
+	// A stream the phone routed to a Bluetooth sink (a car playing the phone as
+	// a Bluetooth audio device) stays there.
+	btSinks := map[string]string{"0": "sink.primary_output", "1": "sink.null", "2": "bluez_sink.10_32_2C_50_5D_5E.a2dp_sink"}
+	bt := []sinkInput{{ID: "7", Sink: "2", Group: "player", Corked: "no"}}
+	if got := playersAway(bt, btSinks, "sink.null"); len(got) != 0 {
+		t.Fatalf("bluetooth sink must be left alone: %+v", got)
+	}
 }
 
 func TestSinkInputEvent(t *testing.T) {

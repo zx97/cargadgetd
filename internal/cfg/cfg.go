@@ -106,11 +106,11 @@ type Apps struct {
 type Music struct {
 	Loopback bool
 	Sink     string
-	// A2DP asks BlueZ to connect the head unit's Bluetooth audio profile when
-	// the Android Auto session is up, so the phone's own media goes to the unit
-	// over Bluetooth instead of through the AA audio channel. It needs
-	// Loopback off: the loopback would otherwise pull player streams into
-	// sink.null and send them over AA.
+	// A2DP asks BlueZ to connect the head unit (phone + media profiles, the
+	// two Bluetooth icons on its screen) before the Android Auto channel is
+	// dialed. Loopback may stay on: it is what carries sound over AA if the
+	// unit refuses the Bluetooth profiles, and it only touches streams that
+	// are not already on a Bluetooth sink.
 	A2DP bool
 }
 

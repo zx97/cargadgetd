@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,6 +42,26 @@ func wppNext(out wppOutcome, misses int) (wait bool, next int) {
 	default:
 		return true, 0
 	}
+}
+
+// logAudioProfile records what PulseAudio made of the Bluetooth connection:
+// whether it created the card and, if so, which profile it picked. Two seconds
+// after the request, without blocking the dial for long.
+func logAudioProfile() {
+	time.Sleep(2 * time.Second)
+	out, err := exec.Command("pactl", "list", "short", "cards").Output()
+	if err != nil {
+		log.Printf("bt audio: pactl: %v", err)
+		return
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	for _, l := range lines {
+		if strings.Contains(l, "bluez") {
+			log.Printf("bt audio: card %s", l)
+			return
+		}
+	}
+	log.Printf("bt audio: no bluez card yet (%d cards)", len(lines))
 }
 
 func runWPP(serve func(io.ReadWriteCloser, string)) {
@@ -79,6 +100,17 @@ func runWPP(serve func(io.ReadWriteCloser, string)) {
 func runWPPOnce(peer string, serve func(io.ReadWriteCloser, string)) wppOutcome {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	// Bluetooth first, Android Auto second: the phone connects to the car as a
+	// phone and a media device (the two icons on its screen), and only then is
+	// the AA channel dialed over that connection.
+	if cfg.Get().Music.A2DP {
+		if err := wpp.ConnectAudio(ctx, peer); err != nil {
+			log.Printf("bt audio: %v", err)
+		} else {
+			log.Printf("bt audio: %s connected (phone + media profiles)", peer)
+			logAudioProfile()
+		}
+	}
 	rw, err := wpp.Dial(ctx, peer)
 	if err != nil {
 		logWPP(err)

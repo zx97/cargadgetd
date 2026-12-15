@@ -188,12 +188,21 @@ func playersAway(inputs []sinkInput, sinks map[string]string, nullName string) [
 		if name == "" {
 			name = in.Sink
 		}
-		if name == nullName {
+		if name == nullName || btSinkName(name) {
 			continue
 		}
 		out = append(out, in)
 	}
 	return out
+}
+
+// btSinkName reports whether this sink is a Bluetooth device sink. The phone's
+// own audio policy sent the player there (a head unit it is connected to as an
+// audio device), and the loopback must leave that stream alone: taking it over
+// would pull the music into sink.null and send it over the AA media channel
+// instead of letting the car play it over Bluetooth.
+func btSinkName(name string) bool {
+	return strings.HasPrefix(name, "bluez_sink.") || strings.HasPrefix(name, "bluez_output.")
 }
 
 func sinkInputEvent(line string) bool {

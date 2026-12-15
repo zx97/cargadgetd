@@ -11,17 +11,15 @@ import (
 	"github.com/godbus/dbus/v5"
 )
 
-// A2DP profile UUIDs: the phone advertises the source, the head unit the sink.
-const (
-	a2dpSource = "0000110a-0000-1000-8000-00805f9b34fb"
-	a2dpSink   = "0000110b-0000-1000-8000-00805f9b34fb"
-)
-
-// ConnectA2DP asks BlueZ to bring up the peer's Bluetooth audio profile, so the
-// phone's own media goes to the unit over A2DP instead of through the Android
-// Auto audio channel. It is best-effort: a unit that refuses A2DP leaves the AA
-// audio channel as it was, and the caller only logs the failure.
-func ConnectA2DP(ctx context.Context, mac string) error {
+// ConnectAudio asks BlueZ to connect the peer's services before Android Auto
+// is dialed, so the head unit sees the phone as a phone (HFP) and a media
+// device (A2DP) - the two Bluetooth icons on its screen - and the AA channel
+// is added on top of an established connection instead of being its only
+// reason to exist.
+//
+// Best-effort: a unit that is already connected or refuses a profile leaves
+// the AA dial as it was, and the caller only logs the failure.
+func ConnectAudio(ctx context.Context, mac string) error {
 	mac = strings.TrimSpace(mac)
 	if mac == "" {
 		return fmt.Errorf("wpp: daemon.peer is empty")
@@ -41,40 +39,66 @@ func ConnectA2DP(ctx context.Context, mac string) error {
 		return fmt.Errorf("wpp: system bus: %w", err)
 	}
 	defer conn.Close()
-	obj := conn.Object("org.bluez", dbus.ObjectPath(adapter+"/dev_"+devSuffix(mac)))
-	cctx, cancel := context.WithTimeout(ctx, 12*time.Second)
-	defer cancel()
+	path := adapter + "/dev_" + devSuffix(mac)
 
-	// The Android Auto RFCOMM link already holds the Bluetooth connection, so a
-	// plain Connect answers "Already Connected" without touching audio. Ask for
-	// the A2DP profile directly; the remote UUID is what it advertises (sink),
-	// the local one is ours (source). Try both, then the generic call.
-	var last error
-	for _, call := range []struct {
-		method string
-		args   []interface{}
-	}{
-		{"org.bluez.Device1.ConnectProfile", []interface{}{a2dpSink}},
-		{"org.bluez.Device1.ConnectProfile", []interface{}{a2dpSource}},
-		{"org.bluez.Device1.Connect", nil},
-	} {
-		err := obj.CallWithContext(cctx, call.method, 0, call.args...).Err
-		if err == nil {
-			return nil
+	// The car may have paged us (a phone or headset connection): Connected is
+	// already true and Device1.Connect would answer "Already Connected"
+	// without touching the audio profiles. Only call it when the link is down.
+	on, err := propBool(ctx, path, "org.bluez.Device1", "Connected")
+	if err != nil {
+		return fmt.Errorf("wpp: connected: %w", err)
+	}
+	if !on {
+		obj := conn.Object("org.bluez", dbus.ObjectPath(path))
+		cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		err := obj.CallWithContext(cctx, "org.bluez.Device1.Connect", 0).Err
+		cancel()
+		if err != nil && !alreadyConnected(err) {
+			return fmt.Errorf("wpp: connect audio: %w", err)
 		}
-		last = err
 	}
-	if strings.Contains(strings.ToLower(errString(last)), "already connected") {
-		// BlueZ counts the RFCOMM link as connected and may not expose a
-		// dedicated "profile already up" error; let the sink check decide.
-		return nil
-	}
-	return fmt.Errorf("wpp: a2dp connect: %w", last)
+	return waitServicesResolved(ctx, conn, path, 10*time.Second)
 }
 
-func errString(err error) string {
-	if err == nil {
-		return ""
+// waitServicesResolved blocks until BlueZ has the peer's services (HFP, A2DP,
+// AVRCP, ...) resolved, which is what the audio server needs before it can
+// create the card. A timeout is not fatal: the dial can still succeed.
+func waitServicesResolved(ctx context.Context, conn *dbus.Conn, path string, d time.Duration) error {
+	deadline := time.Now().Add(d)
+	for {
+		v, err := propBoolOn(conn, path, "org.bluez.Device1", "ServicesResolved")
+		if err == nil && v {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("wpp: services not resolved after %s", d)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
 	}
-	return err.Error()
+}
+
+func propBoolOn(conn *dbus.Conn, path, iface, name string) (bool, error) {
+	var v dbus.Variant
+	err := conn.Object("org.bluez", dbus.ObjectPath(path)).
+		Call("org.freedesktop.DBus.Properties.Get", 0, iface, name).Store(&v)
+	if err != nil {
+		return false, err
+	}
+	b, ok := v.Value().(bool)
+	if !ok {
+		return false, fmt.Errorf("wpp: %s is %T", name, v.Value())
+	}
+	return b, nil
+}
+
+func alreadyConnected(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "already connected") || strings.Contains(s, "alreadyconnected")
 }
