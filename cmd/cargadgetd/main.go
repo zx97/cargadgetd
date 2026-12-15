@@ -251,6 +251,21 @@ func main() {
 	}
 }
 
+// pluginSearchDirs is where apps are loaded from: the user's own directory
+// first, then the system one. A libcargadgetd_app_<id>.so dropped there needs
+// no root to install, and shadows a system plugin with the same file name so a
+// test build can replace a shipped app.
+func pluginSearchDirs() []string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return []string{shell.PluginDir}
+	}
+	return []string{
+		filepath.Join(home, ".local", "share", "cargadgetd", "plugins"),
+		shell.PluginDir,
+	}
+}
+
 func runSession(md *session.MD, usbPace bool) {
 	errCh := make(chan error, 1)
 	go func() { errCh <- md.Run() }()
@@ -397,7 +412,7 @@ func runSession(md *session.MD, usbPace bool) {
 			if err := ui.OpenShell(shell.PluginDir, conf.Shell.ID); err != nil {
 				log.Printf("shell: %v", err)
 			}
-			pluginDirs := []string{shell.PluginDir}
+			pluginDirs := pluginSearchDirs()
 			if ids := shell.Load(ui, pluginDirs); len(ids) > 0 {
 				log.Printf("shell: loading %s", strings.Join(ids, ", "))
 			} else {
