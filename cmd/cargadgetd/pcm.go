@@ -48,9 +48,7 @@ type pcmOut struct {
 	// Focus policy state, owned by focusTick (see there).
 	silent       bool
 	silentFrames int
-	loudSince    time.Time
 	askedAt      time.Time
-	ducked       bool
 
 	videoTS   atomic.Uint64
 	coolUntil atomic.Int64
@@ -274,7 +272,6 @@ func (p *pcmOut) focusTick() {
 			log.Printf("audio: focus request: %v", err)
 			return
 		}
-		p.ducked = true
 		// Only a unit with a guidance sink needs the hold: it is the start of an
 		// announcement that the stream's lead protects. Without one, holding
 		// would just delay the same audio on the media channel.
@@ -285,6 +282,15 @@ func (p *pcmOut) focusTick() {
 		p.mu.Unlock()
 		return
 	}
+	// The open-time request is a MAY_DUCK, granted as guidance-only: sound that
+	// arrives before the first two seconds of silence still belongs on the
+	// guidance channel, with the lead the duck path gives it. Without this the
+	// first sound after session start went out on the media channel, which a
+	// unit keeping its own source does not play.
+	if !p.hold && p.md.GuideChannel() != 0 && !p.md.GuideStarted() && p.ui.Mixer().SoundWithin(400*time.Millisecond) {
+		p.hold = true
+		p.md.SetGuideAudio(true)
+	}
 	if p.silent {
 		// A prompt shorter than the lead would otherwise wait for audio that
 		// never comes: send what is held before handing the focus back.
@@ -294,9 +300,6 @@ func (p *pcmOut) focusTick() {
 			p.mu.Unlock()
 		}
 		p.silentFrames++
-		if p.silentFrames > 15 {
-			p.loudSince = time.Time{}
-		}
 		if p.silentFrames == 60 {
 			p.silentFrames = 0
 			p.md.StopGuideAudio()
@@ -309,25 +312,12 @@ func (p *pcmOut) focusTick() {
 		return
 	}
 	p.silentFrames = 0
-	if p.loudSince.IsZero() {
-		p.loudSince = time.Now()
-	}
-	// Eight seconds, not four: a navigation announcement measured 2.3 to 4.4 s, and
-	// at four the daemon took the unit's source on an ordinary prompt while the
-	// unit had answered GAIN_TRANSIENT_GUIDANCE_ONLY. Past eight seconds it is
-	// music: move to the media channel and ask for the source.
-	if p.ducked && time.Since(p.loudSince) > 8*time.Second {
-		log.Printf("audio: 8s of sound - music on the media channel, asking for the unit's source")
-		p.hold = false
-		p.pending = p.pending[:0]
-		p.md.StopGuideAudio()
-		p.md.SetGuideAudio(false)
-		if err := p.md.UpgradeToGain(); err != nil {
-			log.Printf("audio: focus upgrade: %v", err)
-		} else {
-			p.ducked = false
-		}
-	}
+	// Longer sound keeps the guidance channel. It used to switch to the media
+	// channel and ask for GAIN after eight seconds of continuous sound, for
+	// music: that took the unit's source away from the driver and, switching
+	// channels mid-sound, played the tail of the guidance stream over the start
+	// of the media stream. The unit decides its source; phone media belongs on
+	// Bluetooth (A2DP), not on the Android Auto audio channel.
 }
 
 // isSilentPCM reports whether every sample is zero.

@@ -57,7 +57,10 @@ func ConnectAudio(ctx context.Context, mac string) error {
 			return fmt.Errorf("wpp: connect audio: %w", err)
 		}
 	}
-	return waitServicesResolved(ctx, conn, path, 10*time.Second)
+	// Two seconds, not ten: on the VW MIB3 the peer's own SDP never resolves
+	// through BlueZ (our raw SDP query finds the AA channel anyway), and every
+	// dial attempt waited ten seconds for a flag that stayed false.
+	return waitServicesResolved(ctx, conn, path, 2*time.Second)
 }
 
 // waitServicesResolved blocks until BlueZ has the peer's services (HFP, A2DP,

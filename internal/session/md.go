@@ -1886,9 +1886,13 @@ func (m *MD) OpenAudio() error {
 	if err := m.await(wait, 5*time.Second, "audio setup"); err != nil {
 		return err
 	}
-	// Request audio focus (GAIN=1) on control channel - must be granted before PCM.
-	gain := int32(1)
-	if err := m.sendEnc(0, 0, MsgAudioFocusRequest, marshalProto(&aapb.AudioFocusRequest{RequestType: &gain})); err != nil {
+	// Ask for MAY_DUCK (3), never GAIN (1): a plain GAIN makes the unit hand
+	// its own source over, and the VW MIB3 answered it by switching to Android
+	// Auto (the radio stopped). MAY_DUCK asks for the guidance-only state
+	// instead - the unit keeps its source, lowers it while we speak, and mixes
+	// our audio over it. The head unit decides what is played.
+	duck := int32(3)
+	if err := m.sendEnc(0, 0, MsgAudioFocusRequest, marshalProto(&aapb.AudioFocusRequest{RequestType: &duck})); err != nil {
 		return err
 	}
 	select {
@@ -2094,6 +2098,10 @@ func (m *MD) handleGuideAudio(channel uint8, msgType uint16, body []byte) error 
 
 // GuideChannel is the unit's guidance sink channel, 0 when it advertises none.
 func (m *MD) GuideChannel() uint8 { return uint8(m.audioGuideCh.Load()) }
+
+// GuideStarted reports whether the guidance stream is started: StartGuideAudio
+// was sent and no MediaStopInd closed it since.
+func (m *MD) GuideStarted() bool { return m.guideStarted.Load() }
 
 // isAudioCh reports whether ch carries PCM: the media sink or the guidance sink.
 func (m *MD) isAudioCh(ch uint8) bool {
