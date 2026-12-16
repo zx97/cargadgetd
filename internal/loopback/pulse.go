@@ -670,6 +670,14 @@ func (p *pulseLoopback) startCapture() error {
 		return err
 	}
 	r, w := pipefds[0], pipefds[1]
+	// syscall.Pipe, unlike os.Pipe, does not set close-on-exec. Without this
+	// every exec'd child - parec itself and each pactl - inherits both ends of
+	// parec's stdout pipe: when this daemon dies (SIGTERM from the autostart,
+	// segfault) the pipe still has a reader, so pacat keeps writing into it,
+	// buffers ~100 MB and aborts (core.parec in /cores). os/exec duplicates the
+	// fds it passes to a child, so close-on-exec on the originals is fine.
+	syscall.CloseOnExec(r)
+	syscall.CloseOnExec(w)
 	_ = syscall.SetNonblock(r, false)
 	_ = syscall.SetNonblock(w, false)
 
