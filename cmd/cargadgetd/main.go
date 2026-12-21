@@ -128,6 +128,8 @@ func main() {
 				mdMu.md = nil
 			}
 		}()
+		markSession(true)
+		defer markSession(false)
 		runSession(md, strings.HasPrefix(listen, "ffs://"))
 		select {
 		case <-md.WaitReady():
@@ -491,6 +493,31 @@ func runSession(md *session.MD, usbPace bool) {
 		log.Printf("session ended early (handshake/SDR): %v", err)
 		return
 	}
+}
+
+// sessionMarker is written while a projection is served. The autostart watcher
+// reads it before stopping the daemon: a Bluetooth link that drops mid-session
+// must not take a session running over Wi-Fi down with it.
+func sessionMarker() string {
+	dir, err := os.UserCacheDir()
+	if err != nil || dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "cargadgetd-session")
+}
+
+// markSession writes or removes the marker. Best effort: a missing marker only
+// makes the watcher wait for the session to end on its own.
+func markSession(on bool) {
+	p := sessionMarker()
+	if p == "" {
+		return
+	}
+	if !on {
+		_ = os.Remove(p)
+		return
+	}
+	_ = os.WriteFile(p, []byte("1\n"), 0o644)
 }
 
 func sessionOver(md *session.MD) bool {
