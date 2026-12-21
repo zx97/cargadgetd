@@ -36,6 +36,10 @@ var (
 )
 
 func main() {
+	// Before anything spawns a child: keep signals that can land on C threads
+	// away from the Go runtime's trampoline (it crashes there, see
+	// sigcgo_linux.go).
+	quietHostSignals()
 	if err := cfg.Load(""); err != nil {
 		log.Fatalf("config: %v", err)
 	}
